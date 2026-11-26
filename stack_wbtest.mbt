@@ -84,14 +84,14 @@ fn pad_to(buf : Buffer, target : Int32) -> Unit {
 /// checked byte by byte against real dumps.
 fn ctx_amd64(rip : UInt64, rsp : UInt64, rbp : UInt64) -> Bytes {
   let buf = Buffer()
-  buf.write_bytes(zeros(48))
+  buf.write_bytesview(zeros(48))
   buf.write_uint_le(0x10_001fU) // ContextFlags: CONTROL | INTEGER | SEGMENTS
-  buf.write_bytes(zeros(100))
+  buf.write_bytesview(zeros(100))
   buf.write_uint64_le(rsp)
   buf.write_uint64_le(rbp)
-  buf.write_bytes(zeros(80))
+  buf.write_bytesview(zeros(80))
   buf.write_uint64_le(rip)
-  buf.write_bytes(zeros(976))
+  buf.write_bytesview(zeros(976))
   buf.to_bytes()
 }
 
@@ -100,12 +100,12 @@ fn ctx_amd64(rip : UInt64, rsp : UInt64, rbp : UInt64) -> Bytes {
 fn ctx_x86(eip : UInt64, esp : UInt64, ebp : UInt64) -> Bytes {
   let buf = Buffer()
   buf.write_uint_le(0x10_001fU)
-  buf.write_bytes(zeros(176))
+  buf.write_bytesview(zeros(176))
   buf.write_uint_le(ebp.to_uint())
   buf.write_uint_le(eip.to_uint())
-  buf.write_bytes(zeros(8))
+  buf.write_bytesview(zeros(8))
   buf.write_uint_le(esp.to_uint())
-  buf.write_bytes(zeros(516))
+  buf.write_bytesview(zeros(516))
   buf.to_bytes()
 }
 
@@ -195,7 +195,7 @@ fn synth(
   buf.write_uint_le(sk_ctx.reinterpret_as_uint()) // ThreadContext.Rva
   // --- ModuleList: A has RSDS, B has no debug info ---
   buf.write_uint_le(2U)
-  buf.write_bytes(
+  buf.write_bytesview(
     module_record(
       base_a,
       0x2000U,
@@ -204,7 +204,7 @@ fn synth(
       cv_size=cv.length().reinterpret_as_uint(),
     ),
   )
-  buf.write_bytes(
+  buf.write_bytesview(
     module_record(base_b, 0x1000U, name_rva=sk_name_b.reinterpret_as_uint()),
   )
   // --- Memory64List: the stack window + module code, both ranges laid consecutively in the blob area ---
@@ -215,19 +215,19 @@ fn synth(
   buf.write_uint64_le(code_va)
   buf.write_uint64_le(32UL)
   // --- SystemInfo ---
-  buf.write_bytes(fake_system_info(arch, zeros(24)))
+  buf.write_bytesview(fake_system_info(arch, zeros(24)))
   // --- Blob area ---
   pad_to(buf, sk_ctx)
-  buf.write_bytes(ctx)
+  buf.write_bytesview(ctx)
   pad_to(buf, sk_name_a)
-  buf.write_bytes(minidump_string("ntdll.dll"))
+  buf.write_bytesview(minidump_string("ntdll.dll"))
   pad_to(buf, sk_cv_a)
-  buf.write_bytes(cv)
+  buf.write_bytesview(cv)
   pad_to(buf, sk_name_b)
-  buf.write_bytes(minidump_string("app.exe"))
+  buf.write_bytesview(minidump_string("app.exe"))
   pad_to(buf, sk_stack)
-  buf.write_bytes(stack)
-  buf.write_bytes(code)
+  buf.write_bytesview(stack)
+  buf.write_bytesview(code)
   open_dump(buf.to_bytes())
 }
 

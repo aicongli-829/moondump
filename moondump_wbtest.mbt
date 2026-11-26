@@ -28,7 +28,7 @@ fn zeros(n : Int32) -> Bytes {
 fn cat(parts : Array[Bytes]) -> Bytes {
   let buf = Buffer()
   for p in parts {
-    buf.write_bytes(p)
+    buf.write_bytesview(p)
   }
   buf.to_bytes()
 }
@@ -51,7 +51,7 @@ fn fixed_stream_dump(
   buf.write_uint_le(stream_type)
   buf.write_uint_le(payload.length().reinterpret_as_uint()) // data_size
   buf.write_uint_le(44U) // rva
-  buf.write_bytes(payload)
+  buf.write_bytesview(payload)
   open_dump(buf.to_bytes())
 }
 
@@ -78,7 +78,7 @@ fn fake_system_info(arch : UInt16, cpu : Bytes) -> Bytes {
   buf.write_uint_le(0U) // CSDVersionRva = 0, meaning "no such string"
   buf.write_uint16_le(0x0300) // SuiteMask
   buf.write_uint16_le(0) // Reserved2
-  buf.write_bytes(cpu)
+  buf.write_bytesview(cpu)
   buf.to_bytes()
 }
 
@@ -206,7 +206,7 @@ fn minidump_string(text : String) -> Bytes {
   let body = utf16_body(text)
   let buf = Buffer()
   buf.write_uint_le(body.length().reinterpret_as_uint())
-  buf.write_bytes(body)
+  buf.write_bytesview(body)
   buf.to_bytes()
 }
 
@@ -268,8 +268,8 @@ fn one_stream_dump(
   buf.write_uint_le(stream_type)
   buf.write_uint_le(declared_size)
   buf.write_uint_le(data_rva.reinterpret_as_uint())
-  buf.write_bytes(pre)
-  buf.write_bytes(stream_data)
+  buf.write_bytesview(pre)
+  buf.write_bytesview(stream_data)
   open_dump(buf.to_bytes())
 }
 
@@ -285,9 +285,9 @@ fn rsds_record(path : String, age : UInt32) -> Bytes {
   ])
   let body = Buffer()
   body.write_uint_le(code_view_rsds_signature)
-  body.write_bytes(guid)
+  body.write_bytesview(guid)
   body.write_uint_le(age)
-  body.write_bytes(ascii(path))
+  body.write_bytesview(ascii(path))
   body.write_uint_le(0U) // NUL terminator (padding included)
   body.to_bytes()
 }
@@ -476,7 +476,7 @@ test "read_location: DataSize first, Rva second" {
 fn wchar_pad(text : String, byte_len : Int32) -> Bytes {
   let body = utf16_body(text)
   let buf = Buffer()
-  buf.write_bytes(body)
+  buf.write_bytesview(body)
   let mut left = byte_len - body.length()
   while left >= 2 {
     buf.write_uint16_le(0)
@@ -966,7 +966,7 @@ fn thread_record(
   buf.write_uint_le(ctx_rva)
   match backing {
     None => ()
-    Some(b) => buf.write_bytes(b)
+    Some(b) => buf.write_bytesview(b)
   }
   buf.to_bytes()
 }
@@ -1112,8 +1112,8 @@ fn two_stream_dump(
   buf.write_uint_le(b.0)
   buf.write_uint_le(b.1.length().reinterpret_as_uint())
   buf.write_uint_le(b_rva.reinterpret_as_uint())
-  buf.write_bytes(a.1)
-  buf.write_bytes(b.1)
+  buf.write_bytesview(a.1)
+  buf.write_bytesview(b.1)
   open_dump(buf.to_bytes())
 }
 

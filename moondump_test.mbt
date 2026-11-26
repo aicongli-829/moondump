@@ -48,7 +48,7 @@ fn build_dump_with_signature(
   }
   for i in 0..<n {
     buf.write_uint_le(entries[i].1.length().reinterpret_as_uint())
-    buf.write_bytes(entries[i].1)
+    buf.write_bytesview(entries[i].1)
   }
   buf.to_bytes()
 }

@@ -18,7 +18,7 @@ fn string_pool(names : Array[String]) -> (Bytes, Array[UInt32]) {
   for s in names {
     rvas.push(off.reinterpret_as_uint())
     let body = minidump_string(s)
-    buf.write_bytes(body)
+    buf.write_bytesview(body)
     off = off + body.length()
   }
   (buf.to_bytes(), rvas)
@@ -79,7 +79,7 @@ fn handle_record(
     buf.write_uint_le(0U) // Reserved0
   }
   if width > 40U {
-    buf.write_bytes(zeros(width.reinterpret_as_int() - 40))
+    buf.write_bytesview(zeros(width.reinterpret_as_int() - 40))
   }
   buf.to_bytes()
 }
@@ -99,7 +99,7 @@ fn function_descriptor(
   buf.write_uint_le(entry_count)
   buf.write_uint_le(0U) // SizeOfAlignPad
   if width > 32U {
-    buf.write_bytes(zeros(width.reinterpret_as_int() - 32))
+    buf.write_bytesview(zeros(width.reinterpret_as_int() - 32))
   }
   buf.to_bytes()
 }
@@ -173,7 +173,7 @@ fn thread_info_record(
   buf.write_uint64_le(start_address)
   buf.write_uint64_le(affinity)
   if width > 64U {
-    buf.write_bytes(zeros(width.reinterpret_as_int() - 64))
+    buf.write_bytesview(zeros(width.reinterpret_as_int() - 64))
   }
   buf.to_bytes()
 }

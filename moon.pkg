@@ -1,4 +1,5 @@
 // White-box tests round-trip report text through the core JSON parser.
 import {
   "moonbitlang/core/json",
+  "moonbitlang/core/encoding/utf16",
 } for "wbtest"

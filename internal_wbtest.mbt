@@ -5,9 +5,8 @@
 
 ///|
 /// Pitfall record: Buffer is a byte buffer and `write_char_utf8` writes UTF-8 bytes,
-/// but `Buffer::to_string` **decodes the bytes in the buffer as UTF-16LE**.
-/// So use StringBuilder to decode strings; with Buffer you can only write UTF-16LE and then to_string.
-test "Buffer::to_string decodes as UTF-16LE, not UTF-8" {
+/// Decode explicitly as UTF-16LE; Buffer's old Show conversion is deprecated.
+test "Buffer bytes need an explicit UTF-16LE decoder" {
   let utf16 = Buffer()
   utf16.write_char_utf16le('A')
   utf16.write_char_utf16le('崩')
@@ -17,14 +16,14 @@ test "Buffer::to_string decodes as UTF-16LE, not UTF-8" {
   assert_eq(bytes[1], 0x00)
   assert_eq(bytes[2], 0x29) // U+5D29, little-endian
   assert_eq(bytes[3], 0x5d)
-  assert_eq(utf16.to_string(), "A崩")
+  assert_eq(@utf16.decode_lossy(bytes), "A崩")
 
-  // writing the same content into a Buffer as UTF-8 makes to_string come out garbled
+  // Decoding UTF-8 bytes as UTF-16LE must not silently look like UTF-8.
   let utf8 = Buffer()
   utf8.write_char_utf8('A')
   utf8.write_char_utf8('B')
   assert_eq(utf8.to_bytes().length(), 2)
-  assert_true(utf8.to_string() != "AB")
+  assert_true(@utf16.decode_lossy(utf8.to_bytes()) != "AB")
 }
 
 ///|
