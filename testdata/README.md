@@ -36,14 +36,16 @@ apply no heuristics**, providing an external check on the MoonBit side's conclus
 especially for stack walking, where "which frames to report" is decided by the implementation:
 
 - `stack_oracle.js <corpus.dmp>...`: lays out the raw material visible from each context —
-  `CTX` (ip/sp/bp), `WINDOW` (the stack window declared by the thread record itself),
-  `CHAIN` (the frame-pointer chain walked hard for 8 steps, each step showing `[bp]` and
-  `[bp+ps]`), `SLOTS` (every aligned slot's value in the window, the module it hits, and the
-  6 bytes before that address — used to separately verify corroboration such as "is the 5th
-  byte before the return site `e8`").
-- `stack_crosscheck.js <oracle output> <corpus name> <CLI output>`: takes every frame the CLI
-  reports, looks up the same (stack slot, value) pair in `SLOTS`, requires the module
-  attribution to match, and prints `checked=<frames matched> bad=<frames mismatched>`.
+  `CTX` (ip/sp/bp), `MODULES` (the independently parsed module ranges), `WINDOW` (the stack
+  window declared by the thread record itself), `CHAIN` (the frame-pointer chain walked hard
+  for 8 steps, each step showing `[bp]` and `[bp+ps]`), `SLOTS` (every aligned slot's value in
+  the window, the module it hits, and the 6 bytes before that address — used to separately verify
+  corroboration such as "is the 5th byte before the return site `e8`").
+- `stack_crosscheck.js <oracle output> <corpus name> <CLI output>`: checks each stack-backed
+  `cfi`/`win`/`fp`/`scan` frame against the exact `(slot, value)` pair in `SLOTS`. A
+  deterministic `cfi`/`win` frame marked `direct` has no stack slot; its address and module
+  offset are checked against `MODULES` instead. It prints
+  `checked=<non-context frames> direct=<register-only frames> bad=<mismatches>`.
 
 To reproduce (repo root, requires node):
 
@@ -53,9 +55,16 @@ moon run cmd/main --target native -- testdata/test.dmp > /tmp/cli.txt
 node testdata/oracle/stack_crosscheck.js /tmp/golden.txt test.dmp /tmp/cli.txt
 ```
 
-Across the 5 public corpora (including non-crashing threads), 266 frames matched verbatim
-with `bad=0`. In other words, **the frames' values come from independent extraction; the
-choice of which frames to report is pinned by the goldens in `corpus/`**.
+Across the 5 public corpora (including non-crashing threads), stack-backed frame values and
+module attribution are checked against independent extraction with `bad=0`. Deterministic
+CFI/WIN semantics are covered separately by hand-derived synthetic fixtures in
+`unwind_wbtest.mbt`; the public `.dmp` corpus does not ship matching `.sym` unwind rules.
+
+For a reproducible local x64 PE/PDB/minidump triplet, see
+`generators/x64_sample.c` and `generators/README.md`. Generated binaries and
+dump files stay under ignored `testdata/local/`; only the generator is tracked.
+In other words, **the frames' values come from independent extraction; the choice of which
+frames to report is pinned by the goldens in `corpus/`**.
 
 ## Real crash dumps
 

@@ -89,7 +89,17 @@ pub fn readme_inspect_stack(bytes : Bytes, sym_text : String) -> Unit raise {
               )
             Some(ctx) => {
               let opts = @lib.stack_walk_options_default()
-              let w = dump.walk_thread_stack(map, mods, ft, t, ctx, opts)
+              // Pass the store to the walker: matching .sym files supply deterministic
+              // STACK CFI/WIN rules as well as function names for symbolication.
+              let w = dump.walk_thread_stack_with_symbols(
+                map,
+                mods,
+                ft,
+                t,
+                ctx,
+                opts,
+                Some(store),
+              )
               println(
                 "layout " +
                 w.layout +

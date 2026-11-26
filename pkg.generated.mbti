@@ -13,6 +13,8 @@ pub fn architecture_name(UInt16) -> String
 
 pub let architecture_names : Array[(UInt16, String)]
 
+pub fn binary_x64_image(Bytes) -> BinaryX64Image?
+
 pub let breakpad_info_stream : UInt32
 
 pub let code_view_rsds_signature : UInt32
@@ -241,7 +243,11 @@ pub fn symbol_file_public_at(SymbolFile, UInt64) -> SymPublic?
 
 pub fn symbol_file_resolve(SymbolFile, UInt64) -> ResolvedFrame?
 
+pub fn symbol_file_unwind_at(SymbolFile, UInt64) -> Array[SymStackRule]?
+
 pub fn symbol_store_add(SymbolStore, String, String) -> Bool
+
+pub fn symbol_store_add_image(SymbolStore, Bytes) -> Bool
 
 pub fn symbol_store_find(SymbolStore, String, String) -> SymbolFile?
 
@@ -322,6 +328,19 @@ pub(all) suberror ParseError {
 pub fn ParseError::to_repr(Self) -> @debug.Repr
 
 // Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct BinaryX64Image {
+  data : Bytes
+  debug_id : String
+  sections : Array[(UInt32, UInt32, UInt32)]
+  exception_rva : UInt32
+  exception_size : UInt32
+}
+pub fn BinaryX64Image::equal(Self, Self) -> Bool
+pub fn BinaryX64Image::not_equal(Self, Self) -> Bool
+pub fn BinaryX64Image::runtime_function(Self, UInt32) -> (UInt32, UInt32, UInt32)?
+pub fn BinaryX64Image::to_repr(Self) -> @debug.Repr
+
 #derive(Eq, @debug.Debug)
 pub(all) enum CodeView {
   Rsds(CodeViewRsds)
@@ -501,6 +520,7 @@ pub fn Dump::thread_names(Self, Array[StreamEntry]) -> Array[ThreadName]? raise 
 pub fn Dump::threads(Self, Array[StreamEntry]) -> Array[Thread]? raise ParseError
 pub fn Dump::unloaded_modules(Self, Array[StreamEntry]) -> UnloadedModuleList? raise ParseError
 pub fn Dump::walk_thread_stack(Self, MemoryMap, Array[Module], FunctionTableInfo?, Thread, Context, StackWalkOptions) -> StackWalk raise ParseError
+pub fn Dump::walk_thread_stack_with_symbols(Self, MemoryMap, Array[Module], FunctionTableInfo?, Thread, Context, StackWalkOptions, SymbolStore?) -> StackWalk raise ParseError
 
 #derive(Eq, @debug.Debug)
 pub(all) struct Exception {
@@ -772,6 +792,7 @@ pub fn ResolvedFrame::to_repr(Self) -> @debug.Repr
 #derive(Eq, @debug.Debug)
 pub(all) struct StackFrame {
   address : UInt64
+  lookup_address : UInt64?
   stack_address : UInt64?
   kind : String
   module_index : Int32?
@@ -794,6 +815,8 @@ pub(all) struct StackWalk {
   frames : Array[StackFrame]
   notes : Array[String]
   fp_frames : Int32
+  cfi_frames : Int32
+  win_frames : Int32
   scanned_slots : Int64
   scan_limited : Bool
   window_low : UInt64?
@@ -856,6 +879,28 @@ pub fn SymPublic::not_equal(Self, Self) -> Bool
 pub fn SymPublic::to_repr(Self) -> @debug.Repr
 
 #derive(Eq, @debug.Debug)
+pub(all) struct SymStackRule {
+  address : UInt64
+  size : UInt64
+  kind : SymStackRuleKind
+  body : String
+  malformed : Bool
+}
+pub fn SymStackRule::equal(Self, Self) -> Bool
+pub fn SymStackRule::not_equal(Self, Self) -> Bool
+pub fn SymStackRule::to_repr(Self) -> @debug.Repr
+
+#derive(Eq, @debug.Debug)
+pub(all) enum SymStackRuleKind {
+  CfiInit
+  Cfi
+  Win
+}
+pub fn SymStackRuleKind::equal(Self, Self) -> Bool
+pub fn SymStackRuleKind::not_equal(Self, Self) -> Bool
+pub fn SymStackRuleKind::to_repr(Self) -> @debug.Repr
+
+#derive(Eq, @debug.Debug)
 pub(all) struct SymbolFile {
   os : String
   arch : String
@@ -864,8 +909,12 @@ pub(all) struct SymbolFile {
   files : Array[String]
   functions : Array[SymFunction]
   publics : Array[SymPublic]
+  stack_rules : Array[SymStackRule]
   line_records : Int64
+  cfi_records : Int64
+  win_records : Int64
   other_records : Int64
+  bad_stack_records : Int64
   bad_records : Int64
   total_function_size : UInt64
   ascending : Bool
@@ -879,6 +928,7 @@ pub fn SymbolFile::to_repr(Self) -> @debug.Repr
 pub(all) struct SymbolStore {
   loaded : Array[(String, SymbolFile)]
   rejected : Array[String]
+  images : Array[BinaryX64Image]
 }
 pub fn SymbolStore::equal(Self, Self) -> Bool
 pub fn SymbolStore::not_equal(Self, Self) -> Bool

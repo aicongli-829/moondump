@@ -8,39 +8,48 @@
 ///! never blended into one category:
 ///! - `"context"`: the instruction pointer from the context; always the first frame (it is not
 ///!   read off the stack).
-///! - `"fp"`: the frame-pointer chain. On x86 read `[EBP+4]`, on amd64 `[RBP+8]`, on arm64
-///!   `[X29+8]`; this is what the compiler's standard `push rbp; mov rbp,rsp` prologue leaves
-///!   behind, so it is the most trustworthy; but if any frame in between omitted the frame
-///!   pointer (`/Oy-`, i.e. the default Release setting in VS), the chain breaks right there.
-///! - `"scan"`: stack-window scanning. Slot by slot, at pointer-width granularity, look for
-///!   values that "look like a return address"; this can recover frames beyond where the chain
-///!   broke, at the cost that stale values left over in locals also get counted, so callers must
-///!   treat frames according to `kind` and must not treat scan frames as a definite call chain.
-///!   Consecutive slots holding the same value yield a single frame (the same return address
-///!   written into several adjacent slots is not several nested levels of the same call); how
-///!   many were merged is stated in the notes.
+///! - `"cfi"`: a deterministic caller recovered by Breakpad `STACK CFI INIT`
+///!   plus `STACK CFI` rows from the matching `.sym` file.
+///! - `"win"`: a deterministic caller recovered by a Breakpad `STACK WIN`
+///!   register program.
+///! - `"unwind-info"`: a deterministic caller recovered from the exact
+///!   RSDS-matched AMD64 PE `.pdata/.xdata` and captured stack bytes.
+///! - `"fp"`: the frame-pointer chain. On x86 read `[EBP+4]`, on amd64
+///!   `[RBP+8]`, on arm64 `[X29+8]`; this is what the compiler's standard
+///!   `push rbp; mov rbp,rsp` prologue leaves behind. It is used when no
+///!   deterministic rule applies, and as an explicitly noted fallback after a
+///!   deterministic prefix stops.
+///! - `"scan"`: stack-window scanning. Slot by slot, at pointer-width
+///!   granularity, look for values that "look like a return address"; this can
+///!   recover frames beyond where precise unwinding and the frame-pointer chain
+///!   stopped, at the cost that stale values left over in locals also get
+///!   counted, so callers must treat scan frames as an approximation.
+///!   Consecutive slots holding the same value yield a single frame (the same
+///!   return address written into several adjacent slots is not several nested
+///!   levels of the same call); how many were merged is stated in the notes.
 ///!
-///! **Not done** — and this is the most important point: this does not interpret x64
-///! `UNWIND_INFO`, nor the `STACK CFI`/`STACK WIN` unwind rules in `.sym` files, so this is not
-///! "precise unwinding"; when the chain breaks what you get is a scan approximation. The
-///! semantics of these two rule sets have no authoritative source that can be checked offline
-///! (see the top of `symbols.mbt`); per this project's rule of "no authority, no parser", it
-///! prefers to approximate and annotate rather than guess semantics.
+///! A failed binary rule or CFI/WIN expression stops the walk instead of substituting a heuristic
+///! frame at that step. When no rule covers a recovered caller, an explicitly
+///! labeled FP/scan fallback may continue from its restored registers.
 ///!
 ///! All reads go through `MemoryMap`; when an address was not captured you get None instead of an
 ///! exception: walking off the end of the stack is routine, so "there is no memory here" must be
 ///! data, not an error.
 
 ///|
-/// A frame. `address` is the instruction address; for every frame except the first, it is a
-/// value read out of the stack slot `stack_address`.
+/// A frame. `address` is the instruction address. `stack_address` records the source slot
+/// when the value was read from memory; direct-register CFI/WIN callers may have no slot.
 #derive(Eq, Debug)
 pub(all) struct StackFrame {
   /// Instruction address (a return address; for the first frame it is RIP/EIP/PC)
   address : UInt64
-  /// The stack slot address it was read from; None for `"context"` frames (they do not come from the stack)
+  /// Architecture-adjusted address used for symbol lookup: None for the context frame,
+  /// return PC−1 for x86/amd64, and PC−4 for arm64. `address` itself is never changed.
+  lookup_address : UInt64?
+  /// The source stack slot, when read from memory. None for `"context"` and
+  /// direct-register deterministic frames.
   stack_address : UInt64?
-  /// `"context"` / `"fp"` / `"scan"`
+  /// `"context"` / `"unwind-info"` / `"cfi"` / `"win"` / `"fp"` / `"scan"`
   kind : String
   module_index : Int32?
   /// Name of the owning module; empty string when no module matches
@@ -78,7 +87,8 @@ pub(all) struct StackWalkOptions {
   max_frames : Int32
   /// How many bytes the scan may walk at most
   max_scan_bytes : Int64
-  /// With scanning off, only the frame-pointer chain remains and no `"scan"` frames appear in the result
+  /// With scanning off, deterministic x64 binary/CFI/WIN and the frame-pointer chain remain active;
+  /// no `"scan"` frames appear in the result
   scan : Bool
 }
 
@@ -111,8 +121,9 @@ pub(all) struct StackWalk {
   supported : Bool
   /// Why the walk is not possible; empty string when it is
   reason : String
-  /// The first frame is the context; the rest are ascending by `stack_address` (stack addresses
-  /// from low to high are calls from inner to outer)
+  /// The first frame is the context. A deterministic CFI/WIN prefix stays in
+  /// recovered caller order (direct-register callers may have no stack slot);
+  /// the heuristic FP/scan suffix is ordered by stack address.
   frames : Array[StackFrame]
   /// Facts observed during the walk: where the chain broke, whether the scan hit its limit,
   /// whether the merged result was truncated by the total frame limit, and so on
@@ -120,6 +131,10 @@ pub(all) struct StackWalk {
   /// The number of frames in `frames` with `kind == "fp"` (recounted after merge-limit
   /// truncation, so it is always consistent with `frames`)
   fp_frames : Int32
+  /// Frames recovered by Breakpad STACK CFI rules
+  cfi_frames : Int32
+  /// Frames recovered by Breakpad STACK WIN rules
+  win_frames : Int32
   scanned_slots : Int64
   /// The scan did not finish the window (truncated by `max_frames`, or by `max_scan_bytes`)
   scan_limited : Bool
@@ -291,6 +306,7 @@ fn Dump::frame_of(
   modules : Array[Module],
   ft : FunctionTableInfo?,
   address : UInt64,
+  lookup_address : UInt64?,
   stack_address : UInt64?,
   kind : String,
 ) -> StackFrame {
@@ -308,6 +324,7 @@ fn Dump::frame_of(
   }
   let frame : StackFrame = {
     address,
+    lookup_address,
     stack_address,
     kind,
     module_index,
@@ -366,12 +383,15 @@ fn key_of(f : StackFrame) -> UInt64 {
 /// In-place ascending sort by `stack_address`. Insertion sort: the frame cap is only a few
 /// dozen, and the payoff is "no dependence on core's sort interface and a fully deterministic
 /// order", which lets the tests assert exactly.
-fn sort_by_stack_address(frames : Array[StackFrame]) -> Unit {
+fn sort_by_stack_address_from(
+  frames : Array[StackFrame],
+  start : Int32,
+) -> Unit {
   let n = frames.length()
-  let mut i = 1
+  let mut i = if start < 1 { 1 } else { start }
   while i < n {
     let mut j = i
-    while j > 0 && key_of(frames[j]) < key_of(frames[j - 1]) {
+    while j > start && key_of(frames[j]) < key_of(frames[j - 1]) {
       let tmp = frames[j]
       frames[j] = frames[j - 1]
       frames[j - 1] = tmp
@@ -394,6 +414,7 @@ fn Dump::frame_chain(
   low : UInt64,
   high : UInt64,
   width : UInt32,
+  layout : String,
   max_frames : Int32,
   notes : Array[String],
 ) -> (Array[StackFrame], UInt64, UInt64) raise ParseError {
@@ -455,6 +476,7 @@ fn Dump::frame_chain(
                 modules,
                 ft,
                 ra,
+                Some(caller_lookup_ip(layout, ra)),
                 Some(add_saturating(f, w)),
                 "fp",
               ),
@@ -512,6 +534,7 @@ fn Dump::scan_stack(
   low : UInt64,
   high : UInt64,
   width : UInt32,
+  layout : String,
   max_frames : Int32,
   max_scan_bytes : Int64,
   covered_low : UInt64,
@@ -539,6 +562,10 @@ fn Dump::scan_stack(
   let mut dupes : Int32 = 0
   let mut last_value : UInt64? = None
   while running {
+    let prior_value = last_value
+    // Only truly adjacent slots may be merged. A non-code value or a range
+    // already consumed by another mechanism breaks the duplicate run.
+    last_value = None
     if add_saturating(a, w) > stop_at {
       running = false
     } else if out.length() >= max_frames {
@@ -558,12 +585,22 @@ fn Dump::scan_stack(
             // Consecutive slots holding the same value yield a single frame: the same return
             // address written into several adjacent slots (a compiler spilling arguments, or
             // stale stack contents just overwritten) is not several nested levels of the same
-            // call. The comparison is against "the previously emitted frame's value"; an
-            // intervening different value restarts the count, so merging never spans segments.
-            if last_value == Some(value) {
+            // call. Keep the run alive after a merged slot so runs longer than two collapse too.
+            if prior_value == Some(value) {
               dupes = dupes + 1
+              last_value = Some(value)
             } else {
-              out.push(self.frame_of(map, modules, ft, value, Some(a), "scan"))
+              out.push(
+                self.frame_of(
+                  map,
+                  modules,
+                  ft,
+                  value,
+                  Some(caller_lookup_ip(layout, value)),
+                  Some(a),
+                  "scan",
+                ),
+              )
               last_value = Some(value)
             }
           }
@@ -592,6 +629,329 @@ fn Dump::scan_stack(
 }
 
 ///|
+priv enum UnwindRuleLookup {
+  Missing
+  Ambiguous
+  Rules(Array[SymStackRule])
+}
+
+///|
+priv struct RuleChainResult {
+  frames : Array[StackFrame]
+  used : Bool
+  next_sp : UInt64?
+  next_fp : UInt64?
+  covered_low : UInt64
+  covered_high : UInt64
+}
+
+///|
+/// Deterministic Breakpad unwind prefix. The returned state is the last
+/// successfully recovered caller, so an explicitly marked FP/scan fallback can
+/// continue from restored registers rather than from the original CONTEXT.
+fn Dump::rule_chain(
+  self : Dump,
+  map : MemoryMap,
+  modules : Array[Module],
+  ft : FunctionTableInfo?,
+  store : SymbolStore?,
+  ctx : Context,
+  low : UInt64,
+  high : UInt64,
+  width : UInt32,
+  max_frames : Int32,
+  notes : Array[String],
+) -> RuleChainResult raise ParseError {
+  let out : Array[StackFrame] = []
+  let empty : RuleChainResult = {
+    frames: out,
+    used: false,
+    next_sp: None,
+    next_fp: None,
+    covered_low: 0UL,
+    covered_high: 0UL,
+  }
+  let ps = match context_pointer_size(ctx) {
+    Some(v) => v
+    None => return empty
+  }
+  let initial = match unwind_state_of(ctx) {
+    Some(v) => v
+    None => return empty
+  }
+  let store = match store {
+    Some(v) => v
+    None => return empty
+  }
+  if store.loaded.length() == 0 && store.images.length() == 0 {
+    return empty
+  }
+  let first_image = if ctx.layout_name() == "amd64" {
+    binary_image_for_address(store, modules, initial.lookup_ip)
+  } else {
+    None
+  }
+  let first_rules = match
+    (if first_image is Some(_) {
+      Rules([])
+    } else {
+      unwind_rules_for_address(store, modules, initial.lookup_ip, notes)
+    }) {
+    Rules(v) => v
+    Missing => if first_image is None { return empty } else { [] }
+    Ambiguous =>
+      // Ambiguity is not a missing rule: fail closed before any heuristic frame
+      // can be attributed to this step.
+      return {
+        frames: out,
+        used: true,
+        next_sp: None,
+        next_fp: None,
+        covered_low: 0UL,
+        covered_high: 0UL,
+      }
+  }
+  if first_rules.length() == 0 && first_image is None {
+    return empty
+  }
+  let mut state = initial
+  let mut running = true
+  let mut fallback = true
+  let mut covered_low = 0UL
+  let mut covered_high = 0UL
+  while running {
+    let image = if ctx.layout_name() == "amd64" {
+      binary_image_for_address(store, modules, state.lookup_ip)
+    } else {
+      None
+    }
+    let rules = match
+      (if image is Some(_) {
+        Rules([])
+      } else {
+        unwind_rules_for_address(store, modules, state.lookup_ip, notes)
+      }) {
+      Rules(v) => v
+      Missing => {
+        notes.push(
+          "deterministic unwind stopped: no STACK CFI/WIN rule for RVA 0x" +
+          state.lookup_ip.to_string(radix=16),
+        )
+        running = false
+        []
+      }
+      Ambiguous => {
+        running = false
+        fallback = false
+        []
+      }
+    }
+    if running {
+      let candidate = clone_unwind_state(state)
+      let kind = if image is Some(_) {
+        "unwind-info"
+      } else {
+        match rules[0].kind {
+          CfiInit => "cfi"
+          Cfi => "cfi"
+          Win => "win"
+        }
+      }
+      match
+        (match image {
+          Some(binary) => {
+            let owner = find_module(modules, state.lookup_ip)
+            match owner {
+              Some((_, m)) =>
+                binary_step(
+                  self,
+                  map,
+                  binary,
+                  (state.lookup_ip - m.base_of_image).to_uint(),
+                  candidate,
+                )
+              None => UnwindApply::Failed("no module for binary x64 image")
+            }
+          }
+          None =>
+            self.apply_symbol_unwind_state(
+              map,
+              modules,
+              low,
+              high,
+              notes,
+              candidate,
+              rules,
+              ctx.layout_name(),
+              ps,
+              out.length() == 0,
+            )
+        }) {
+        UnwindApply::Failed(reason) => {
+          notes.push("deterministic unwind stopped: " + reason)
+          running = false
+          // A failed rule is not silently replaced by a heuristic frame at
+          // the same step. Missing rules may still use the labeled fallback.
+          fallback = false
+        }
+        UnwindApply::Step(step) => {
+          let callee_sp = state.sp
+          let first_unwind = out.length() == 0
+          state = step.state
+          if !state.ip_known || state.ip < 0x1000UL {
+            notes.push(
+              "deterministic unwind stopped: recovered return address is unavailable or below 4 KiB",
+            )
+            running = false
+            fallback = false
+          } else if state.sp < callee_sp ||
+            (!first_unwind && state.sp == callee_sp) {
+            notes.push(
+              "deterministic unwind stopped: recovered stack pointer did not increase",
+            )
+            running = false
+            fallback = false
+          } else if !looks_like_code(state.ip, modules, low, high) {
+            notes.push(
+              "deterministic unwind stopped: recovered address 0x" +
+              state.ip.to_string(radix=16) +
+              " is outside every module",
+            )
+            running = false
+            fallback = false
+          } else {
+            out.push(
+              self.frame_of(
+                map,
+                modules,
+                ft,
+                state.ip,
+                Some(state.lookup_ip),
+                step.stack_address,
+                kind,
+              ),
+            )
+            if covered_low == 0UL {
+              covered_low = state.sp
+            }
+            covered_high = max_u64(covered_high, state.sp)
+            match step.stack_address {
+              Some(slot) =>
+                covered_high = max_u64(
+                  covered_high,
+                  add_saturating(slot, width.to_uint64()),
+                )
+              None => ()
+            }
+            if out.length() >= max_frames {
+              notes.push(
+                "deterministic unwind truncated at " +
+                max_frames.to_string() +
+                " frames",
+              )
+              running = false
+              fallback = false
+            }
+          }
+        }
+      }
+    }
+  }
+  let mut binary_count = 0
+  for f in out {
+    if f.kind == "unwind-info" {
+      binary_count = binary_count + 1
+    }
+  }
+  notes.push(
+    (if binary_count > 0 {
+      "deterministic x64 binary unwind produced "
+    } else {
+      "deterministic Breakpad unwind produced "
+    }) +
+    out.length().to_string() +
+    " frame(s)",
+  )
+  let next_fp = if fallback {
+    register_value(state.registers, unwind_fp_slot)
+  } else {
+    None
+  }
+  {
+    frames: out,
+    used: true,
+    next_sp: if fallback {
+      Some(state.sp)
+    } else {
+      None
+    },
+    next_fp,
+    covered_low,
+    covered_high,
+  }
+}
+
+///|
+fn unwind_rules_for_address(
+  store : SymbolStore,
+  modules : Array[Module],
+  address : UInt64,
+  notes : Array[String],
+) -> UnwindRuleLookup {
+  match find_module(modules, address) {
+    None => Missing
+    Some((_, m)) => {
+      // A same-name PDB from a different build can carry entirely different
+      // unwind rules. Name fallback is useful for display, but never safe for
+      // deterministic stack recovery when the dump supplies an RSDS identity.
+      let id = module_debug_id(m)
+      let (hit, candidates) = if id.length() > 0 {
+        (
+          symbol_store_find_with_source(store, id, ""),
+          symbol_store_match_count(store, id, ""),
+        )
+      } else {
+        let (fallback, _, count) = module_symbol(store, m)
+        (fallback, count)
+      }
+      if hit is None && id.length() > 0 {
+        notes.push(
+          "deterministic unwind skipped: no .sym file matches the module debug ID",
+        )
+      }
+      if candidates > 1 {
+        notes.push(
+          "deterministic unwind stopped: multiple .sym files match the module; refusing an ambiguous rule",
+        )
+        Ambiguous
+      } else {
+        match hit {
+          None => Missing
+          Some((_, sf)) =>
+            match m.offset_of(address) {
+              Some(rva) =>
+                match symbol_file_unwind_at(sf, rva) {
+                  Some(rules) => Rules(rules)
+                  None => Missing
+                }
+              None => Missing
+            }
+        }
+      }
+    }
+  }
+}
+
+///|
+fn max_u64(a : UInt64, b : UInt64) -> UInt64 {
+  if a >= b {
+    a
+  } else {
+    b
+  }
+}
+
+///|
 /// Stack walk of one thread. The context and thread record are supplied by the caller
 /// (`dump.threads` / `dump.read_context` / `dump.exception` can all produce them); the function
 /// table may be passed in as corroboration; when it is not (or that stream is absent),
@@ -605,7 +965,30 @@ pub fn Dump::walk_thread_stack(
   ctx : Context,
   opts : StackWalkOptions,
 ) -> StackWalk raise ParseError {
+  self.walk_thread_stack_with_symbols(map, modules, ft, thread, ctx, opts, None)
+}
+
+///|
+/// Stack walk with Breakpad rules enabled. Passing None preserves the legacy
+/// frame-pointer + scan behavior; passing a store uses deterministic CFI/WIN
+/// whenever the current instruction has a matching rule.
+pub fn Dump::walk_thread_stack_with_symbols(
+  self : Dump,
+  map : MemoryMap,
+  modules : Array[Module],
+  ft : FunctionTableInfo?,
+  thread : Thread,
+  ctx : Context,
+  opts : StackWalkOptions,
+  store : SymbolStore?,
+) -> StackWalk raise ParseError {
   let notes : Array[String] = []
+  let frame_limit = if opts.max_frames < 0 {
+    notes.push("negative max_frames treated as 0")
+    0
+  } else {
+    opts.max_frames
+  }
   let ps = context_pointer_size(ctx)
   // The stack window comes from the thread record: StartOfMemoryRange is the low bound, and the
   // length is the declared capture size.
@@ -633,42 +1016,65 @@ pub fn Dump::walk_thread_stack(
   let frames : Array[StackFrame] = []
   match ctx.instruction_pointer() {
     Some(ip) =>
-      frames.push(self.frame_of(map, modules, ft, ip, None, "context"))
+      frames.push(self.frame_of(map, modules, ft, ip, None, None, "context"))
     None => notes.push("no instruction pointer in the context")
   }
   let mut fp_frames : Int32 = 0
+  let mut cfi_frames : Int32 = 0
+  let mut win_frames : Int32 = 0
   let mut scanned : Int64 = 0L
   let mut scan_limited = false
+  let mut deterministic = false
+  let mut heuristic_start = 1
   if supported {
     let width = match ps {
       Some(v) => v
       None => 8U
     }
-    let (chain, covered_low, covered_high) = self.frame_chain(
-      map,
-      modules,
-      ft,
-      ctx.frame_pointer(),
-      low,
-      high,
-      width,
-      opts.max_frames,
-      notes,
+    let rule = self.rule_chain(
+      map, modules, ft, store, ctx, low, high, width, frame_limit, notes,
     )
+    deterministic = rule.used
+    for f in rule.frames {
+      frames.push(f)
+    }
+    heuristic_start = frames.length()
+    let fallback_allowed = !rule.used || rule.next_sp is Some(_)
+    let chain_start = if rule.used { rule.next_fp } else { ctx.frame_pointer() }
+    let scan_start = if rule.used { rule.next_sp } else { ctx.stack_pointer() }
+    let (chain, covered_low, covered_high) = if fallback_allowed {
+      self.frame_chain(
+        map,
+        modules,
+        ft,
+        chain_start,
+        low,
+        high,
+        width,
+        ctx.layout_name(),
+        frame_limit,
+        notes,
+      )
+    } else {
+      let covered_low = if rule.used { rule.covered_low } else { 0UL }
+      let covered_high = if rule.used { rule.covered_high } else { 0UL }
+      ([], covered_low, covered_high)
+    }
     fp_frames = chain.length()
     for f in chain {
       frames.push(f)
     }
-    if opts.scan {
+    if opts.scan && fallback_allowed {
       let (found, slots, limited) = self.scan_stack(
         map,
         modules,
         ft,
-        ctx.stack_pointer(),
+        scan_start,
         low,
         high,
         width,
-        opts.max_frames,
+        ctx.layout_name(),
+        frame_limit,
         opts.max_scan_bytes,
         covered_low,
         covered_high,
@@ -679,8 +1085,14 @@ pub fn Dump::walk_thread_stack(
       for f in found {
         frames.push(f)
       }
-    } else {
-      notes.push("scan disabled by option; frame-pointer chain only")
+    } else if !opts.scan {
+      notes.push(
+        if deterministic {
+          "scan disabled by option; deterministic unwind and frame-pointer chain only"
+        } else {
+          "scan disabled by option; frame-pointer chain only"
+        },
+      )
     }
     if modules.length() == 0 {
       notes.push(
@@ -688,37 +1100,49 @@ pub fn Dump::walk_thread_stack(
       )
     }
   }
-  sort_by_stack_address(frames)
-  // `max_frames` means "how many frames this stack has in total" (the context frame is not
-  // counted). The chain and the scan each have their own limit, and the combined result still
-  // has to pass a total limit, otherwise asking for 8 could actually yield 16 frames,
-  // contradicting what the option says. Truncation drops from the outermost end — the frames
-  // with the highest stack addresses.
+  // Keep the deterministic prefix in caller order, but sort the heuristic
+  // suffix by slot: FP walking and scanning can cover overlapping ranges.
+  sort_by_stack_address_from(
+    frames,
+    if deterministic {
+      heuristic_start
+    } else {
+      1
+    },
+  )
+  // `max_frames` excludes the context frame. Direct-register CFI/WIN callers
+  // count too, even though they have no stack slot.
   let mut real : Int32 = 0
   for f in frames {
-    if f.stack_address is Some(_) {
+    if f.kind != "context" {
       real = real + 1
     }
   }
-  if real > opts.max_frames {
-    while real > opts.max_frames {
+  if real > frame_limit {
+    while real > frame_limit {
       match frames.pop() {
-        Some(dropped) => if dropped.stack_address is Some(_) { real = real - 1 }
+        Some(dropped) => if dropped.kind != "context" { real = real - 1 }
         None => ()
       }
     }
     notes.push(
       "this stack was truncated at " +
-      opts.max_frames.to_string() +
+      frame_limit.to_string() +
       " frames after merging",
     )
-    // The merge limit can eat frames the chain produced, so the chain frames that **remained**
-    // are recounted here, keeping the count consistent with `frames`
-    fp_frames = 0
-    for f in frames {
-      if f.kind == "fp" {
-        fp_frames = fp_frames + 1
-      }
+  }
+  // Recount every mechanism after truncation so all public counters agree
+  // with the frames actually returned.
+  fp_frames = 0
+  cfi_frames = 0
+  win_frames = 0
+  for f in frames {
+    if f.kind == "fp" {
+      fp_frames = fp_frames + 1
+    } else if f.kind == "cfi" {
+      cfi_frames = cfi_frames + 1
+    } else if f.kind == "win" {
+      win_frames = win_frames + 1
     }
   }
   let walk : StackWalk = {
@@ -733,6 +1157,8 @@ pub fn Dump::walk_thread_stack(
     frames,
     notes,
     fp_frames,
+    cfi_frames,
+    win_frames,
     scanned_slots: scanned,
     scan_limited,
     window_low: if has_window {
@@ -864,7 +1290,11 @@ pub fn symbolize_frame(
         } else {
           let m = modules[i]
           let (hit, matched_by, candidates) = module_symbol(store, m)
-          match (hit, frame.offset) {
+          let query_rva = match frame.lookup_address {
+            Some(address) => m.offset_of(address)
+            None => frame.offset
+          }
+          match (hit, query_rva) {
             (None, _) =>
               target_of(
                 "",
@@ -876,6 +1306,19 @@ pub fn symbolize_frame(
                 "",
                 "",
                 "no_symbol_file",
+                candidates,
+              )
+            (Some((source, _)), None) =>
+              target_of(
+                "",
+                "",
+                None,
+                None,
+                "",
+                None,
+                source,
+                matched_by,
+                "unresolved",
                 candidates,
               )
             (Some((source, sf)), Some(rva)) => {
@@ -916,8 +1359,6 @@ pub fn symbolize_frame(
                 }
               }
             }
-            (Some(_), None) =>
-              target_of("", "", None, None, "", None, "", "", "no_module", 0)
           }
         }
       }

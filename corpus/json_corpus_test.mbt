@@ -263,7 +263,7 @@ test "JSON: skeleton of every fixture" {
     "test.dmp keys=17/y round=y size=11317 streams=9 modules=13 threads=2 exception=0xc0000005 map=present scan=true symd=false walked=3 count=3 book=ok skipped=0 truncated=false store=- first=3060/exception_context/x86/5",
     "simple-crashpad.dmp keys=17/y round=y size=18512 streams=7 modules=40 threads=1 exception=0x0 map=present scan=true symd=false walked=1 count=1 book=ok skipped=0 truncated=false store=- first=927532/exception_context/amd64/5",
     "linux-mini.dmp keys=17/y round=y size=27549 streams=14 modules=8 threads=1 exception=0xb map=present scan=true symd=false walked=1 count=1 book=ok skipped=0 truncated=false store=- first=1304/exception_context/amd64/16",
-    "invalid-parameter.dmp keys=17/y round=y size=44629 streams=14 modules=31 threads=6 exception=0xc000000d map=present scan=true symd=false walked=7 count=7 book=ok skipped=0 truncated=false store=- first=5896/exception_context/amd64/28",
+    "invalid-parameter.dmp keys=17/y round=y size=44629 streams=14 modules=31 threads=6 exception=0xc000000d map=present scan=true symd=false walked=7 count=7 book=ok skipped=0 truncated=false store=- first=5896/exception_context/amd64/30",
     "full-dump.dmp keys=17/y round=y size=8408702 streams=13 modules=6 threads=4 exception=0x80000003 map=present scan=true symd=false walked=4 count=4 book=ok skipped=0 truncated=false store=- first=8124/exception_context/amd64/24",
     "invalid-range.dmp keys=17/y round=y size=276 streams=4 modules=- threads=- exception=- map=absent scan=true symd=false walked=0 count=0 book=ok skipped=0 truncated=false store=- first=-/-/-/-",
     "invalid-record-count.dmp keys=17/y round=y size=235 streams=16 modules=- threads=- exception=- map=absent scan=true symd=false walked=0 count=0 book=ok skipped=0 truncated=false store=- first=-/-/-/-",
@@ -283,6 +283,8 @@ test "JSON: per-frame values match the stack-walk golden" {
     ftext(s0, ["pointer_size"]),
     ftext(s0, ["supported"]),
     ftext(s0, ["frame_count"]),
+    ftext(s0, ["cfi_frames"]),
+    ftext(s0, ["win_frames"]),
     ftext(s0, ["fp_frames"]),
     ftext(s0, ["scanned_slots"]),
     ftext(s0, ["scan_limited"]),
@@ -292,8 +294,8 @@ test "JSON: per-frame values match the stack-walk golden" {
     text(elem(at(s0, ["notes"]), 0)),
   ]
   assert_eq(meta, [
-    "3060", "exception_context", "x86", "4", "true", "5", "3", "95", "false", "0x12f31c",
-    "0x130000", "3300", "frame-pointer chain broke: next frame pointer 0x0 is outside (0x12fff0, 0x130000)",
+    "3060", "exception_context", "x86", "4", "true", "5", "0", "0", "3", "95", "false",
+    "0x12f31c", "0x130000", "3300", "frame-pointer chain broke: next frame pointer 0x0 is outside (0x12fff0, 0x130000)",
   ])
   assert_eq(
     frames_digest(parsed),

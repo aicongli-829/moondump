@@ -111,3 +111,57 @@ test "printable form of the magic" {
   assert_eq(code_view_magic_text(0x3230_0100U), "..02")
   assert_eq(code_view_magic_text(0U), "....")
 }
+
+///|
+fn json_array_item(node : Json, index : Int32) -> Json {
+  match node {
+    Json::Array(items) =>
+      if index >= 0 && index < items.length() {
+        items[index]
+      } else {
+        Json::null()
+      }
+    _ => Json::null()
+  }
+}
+
+///|
+test "JSON reports deterministic frame kinds and mechanism counters" {
+  let d = synth(ip=sk_mod_a + 0x1040UL, sp=sk_stack_low + 0x100UL, fp=0UL, slots=[
+    (0x118, sk_mod_a + 0x1040UL),
+    (0x128, sk_mod_a + 0x1040UL),
+  ])
+  let store = symbol_store_new()
+  assert_true(
+    symbol_store_add(
+      store,
+      "synthetic.sym",
+      "MODULE windows amd64 " +
+      sk_id_a +
+      " ntdll.pdb\n" +
+      "STACK CFI INIT 1000 100 .cfa: $rsp 16 + .ra: .cfa 8 + ^\n",
+    ),
+  )
+  let opts : JsonOptions = {
+    path: None,
+    symbols: Some(store),
+    walk: { max_frames: 64, max_scan_bytes: 4096L, scan: false, },
+    all_threads: false,
+  }
+  let doc = d.report_json(opts)
+  let text = json_report_text(doc)
+  let parsed = @json.parse(text)
+  assert_eq(compact(parsed), compact(doc))
+  assert_true(text.contains("\n  \"schema\": \"moondump/v1\""))
+  let stack = json_array_item(
+    at_key(at_key(at_key(parsed, "stacks"), "items"), "items"),
+    0,
+  )
+  assert_eq(compact(at_key(stack, "cfi_frames")), "2")
+  assert_eq(compact(at_key(stack, "win_frames")), "0")
+  assert_eq(compact(at_key(stack, "fp_frames")), "0")
+  let frames = at_key(stack, "frames")
+  assert_eq(compact(at_key(json_array_item(frames, 0), "kind")), "\"context\"")
+  assert_eq(compact(at_key(json_array_item(frames, 1), "kind")), "\"cfi\"")
+  assert_eq(compact(at_key(json_array_item(frames, 2), "kind")), "\"cfi\"")
+}

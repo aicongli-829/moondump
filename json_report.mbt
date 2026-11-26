@@ -647,6 +647,8 @@ fn j_stack_with_modules(
     ("window", j_window(w.window_low, w.window_high)),
     ("frame_count", ji32(w.frames.length())),
     ("fp_frames", ji32(w.fp_frames)),
+    ("cfi_frames", ji32(w.cfi_frames)),
+    ("win_frames", ji32(w.win_frames)),
     ("scanned_slots", ji64(w.scanned_slots)),
     ("scan_limited", jbool(w.scan_limited)),
     ("notes", j_str_array(w.notes)),
@@ -704,7 +706,11 @@ fn j_walk_of(
         ("walk_error", jstr("no-memory-stream")),
       ])
     (Some(c), Some(m)) =>
-      try dump.walk_thread_stack(m, modules, ft, thread, c, opts) catch {
+      try
+        dump.walk_thread_stack_with_symbols(
+          m, modules, ft, thread, c, opts, store,
+        )
+      catch {
         err =>
           jobj([
             ("thread_id", ju32(thread.id)),
@@ -1314,7 +1320,15 @@ fn section_stacks(
     ("max_frames", ji32(opts.walk.max_frames)),
     ("max_scan_bytes", ji64(opts.walk.max_scan_bytes)),
     ("scan", jbool(opts.walk.scan)),
-    ("symbolicated", jbool(opts.symbols is Some(_))),
+    (
+      "symbolicated",
+      jbool(
+        match opts.symbols {
+          Some(s) => s.loaded.length() > 0
+          None => false
+        },
+      ),
+    ),
     ("walked", ji32(items.length())),
     ("skipped_threads", ji32(skipped)),
     ("items", j_list(items, json_list_cap)),

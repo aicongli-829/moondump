@@ -52,6 +52,7 @@ fn pad_right(s : String, width : Int32) -> String {
 struct Options {
   mut path : String
   symbol_dirs : Array[String]
+  image_paths : Array[String]
   mut max_frames : Int32
   mut scan : Bool
   mut all_stacks : Bool
@@ -74,11 +75,14 @@ let sym_depth_cap = 8
 fn print_usage() -> Unit {
   println("usage: moon run cmd/main -- <crash-dump.dmp> [options]")
   println(
-    "  --symbols <dir>    recursively collect *.sym files under the dir for symbolization, may be given multiple times",
+    "  --symbols <dir>    recursively collect *.sym files for symbolization and deterministic STACK CFI/WIN unwinding, may be given multiple times",
+  )
+  println(
+    "  --image <path>    exact matching x64 PE EXE/DLL for native UNWIND_INFO, may be repeated",
   )
   println("  --max-frames <n>   walk at most n frames per stack, default 64")
   println(
-    "  --no-scan          follow frame-pointer chains only, no stack-window scanning: more conservative, more frames missing",
+    "  --no-scan          disable stack-window scanning; deterministic .sym CFI/WIN and frame-pointer fallback remain active",
   )
   println(
     "  --all-stacks       walk the stack of every thread, default is the crash thread plus the first " +
@@ -128,6 +132,7 @@ fn parse_args(argv : Array[String]) -> (Options, Array[String], Bool) {
   let o : Options = {
     path: "",
     symbol_dirs: [],
+    image_paths: [],
     max_frames: 64,
     scan: true,
     all_stacks: false,
@@ -144,6 +149,14 @@ fn parse_args(argv : Array[String]) -> (Options, Array[String], Bool) {
         i = i + 2
       } else {
         bad.push("--symbols needs a directory after it")
+        i = i + 1
+      }
+    } else if a == "--image" {
+      if i + 1 < argv.length() {
+        o.image_paths.push(argv[i + 1])
+        i = i + 2
+      } else {
+        bad.push("--image needs a PE path after it")
         i = i + 1
       }
     } else if a == "--max-frames" {
@@ -308,7 +321,10 @@ fn collect_sym_files(
 /// Read the symbol tables from each directory into the store, and accumulate a record of
 /// "what happened during loading". No bad file is silently dropped: unreadable ones and ones
 /// without a valid MODULE line each get their own note line.
-fn load_symbols(dirs : Array[String]) -> (@lib.SymbolStore, Array[String]) {
+fn load_symbols(
+  dirs : Array[String],
+  image_paths : Array[String],
+) -> (@lib.SymbolStore, Array[String]) {
   let store = @lib.symbol_store_new()
   let notes : Array[String] = []
   for d in dirs {
@@ -340,6 +356,18 @@ fn load_symbols(dirs : Array[String]) -> (@lib.SymbolStore, Array[String]) {
       (files.length() - accepted).to_string(),
     )
   }
+  for path in image_paths {
+    try @fs.read_file_to_bytes(path) catch {
+      _ => notes.push("cannot read PE image: " + path)
+    } noraise {
+      bytes =>
+        if @lib.symbol_store_add_image(store, bytes) {
+          notes.push("loaded x64 PE image: " + path)
+        } else {
+          notes.push("rejected PE image (AMD64/RSDS/exception data): " + path)
+        }
+    }
+  }
   (store, notes)
 }
 
@@ -367,7 +395,7 @@ fn main {
     print_usage()
     return ()
   }
-  let (store, notes) = load_symbols(opts.symbol_dirs)
+  let (store, notes) = load_symbols(opts.symbol_dirs, opts.image_paths)
   try @fs.read_file_to_bytes(opts.path) catch {
     _ => println("failed to read file: " + opts.path)
   } noraise {
@@ -397,7 +425,7 @@ fn json_document(opts : Options, bad : Array[String]) -> Json {
     // carries loaded_files/rejected_files, so the notes are dropped here. When --symbols is
     // not given the symbol store is written as null, so that "empty store" and "no store
     // used" do not look identical in the document.
-    let (store, _) = load_symbols(opts.symbol_dirs)
+    let (store, _) = load_symbols(opts.symbol_dirs, opts.image_paths)
     json_read_file(opts, store)
   }
 }
@@ -408,7 +436,12 @@ fn json_options_for(
   opts : Options,
   store : @lib.SymbolStore,
 ) -> @lib.JsonOptions {
-  let symbols = if opts.symbol_dirs.length() > 0 { Some(store) } else { None }
+  let symbols = if opts.symbol_dirs.length() > 0 ||
+    opts.image_paths.length() > 0 {
+    Some(store)
+  } else {
+    None
+  }
   {
     path: Some(opts.path),
     symbols,
@@ -1111,7 +1144,10 @@ fn threads_to_walk(
 /// One line of symbol-store status. When `--symbols` is not given, that must be stated too,
 /// otherwise "every frame is (empty_store)" looks like a parse failure.
 fn store_line(store : @lib.SymbolStore, notes : Array[String]) -> String {
-  let head = store.loaded.length().to_string() + " symbol files"
+  let head = store.loaded.length().to_string() +
+    " symbol files, " +
+    store.images.length().to_string() +
+    " x64 PE images"
   let tail = if notes.length() == 0 {
     " (0 when --symbols is not given)"
   } else {
@@ -1187,8 +1223,8 @@ fn print_walk(
   let mut i : Int32 = 0
   for f in w.frames {
     let sa = match f.stack_address {
-      None => "context"
       Some(a) => "slot 0x" + a.to_string(radix=16)
+      None => if f.kind == "context" { "context" } else { "direct" }
     }
     let t = @lib.symbolize_frame(f, modules, store)
     println(
@@ -1279,7 +1315,17 @@ fn walk_and_print(
       None => println("      " + label + "  unreadable" + why)
       Some(c) => {
         println("      " + label)
-        try dump.walk_thread_stack(map, modules, ft, t, c, walk_opts) catch {
+        try
+          dump.walk_thread_stack_with_symbols(
+            map,
+            modules,
+            ft,
+            t,
+            c,
+            walk_opts,
+            Some(store),
+          )
+        catch {
           err => println("        cannot walk: " + @lib.describe_error(err))
         } noraise {
           w => print_walk(w, modules, store)
@@ -1377,7 +1423,7 @@ fn print_stacks(
   let scan_text = if opts.scan {
     "on (scan up to 4096 bytes per thread)"
   } else {
-    "off (frame-pointer chain only)"
+    "off (UNWIND_INFO/CFI/WIN and frame-pointer chain still active)"
   }
   println(
     "  up to " +
@@ -1436,12 +1482,12 @@ fn print_stacks(
               )
             }
             println(
-              "  note  kind: context is the instruction pointer from the context; fp is the frame-pointer chain;" +
+              "  note  kind: context is the instruction pointer from the context; unwind-info is native x64 PE metadata; cfi/win are deterministic Breakpad rule results; fp is the frame-pointer chain;" +
               " scan is an approximation from stack-window scanning and may pick up stale values from local variables.",
             )
             println(
-              "  note  x64 unwind info and .sym STACK CFI/STACK WIN are not interpreted;" +
-              " after a broken chain the result is a scan approximation, not a precise unwind.",
+              "  note  exact RSDS-matched x64 PE UNWIND_INFO and .sym STACK CFI/STACK WIN rules are evaluated when they match;" +
+              " a missing rule may fall back to explicitly labeled fp/scan frames, while a failed rule stops the walk.",
             )
           }
         }

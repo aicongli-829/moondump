@@ -1,8 +1,9 @@
 // Stack-walk oracle: reads only the "chain" and the raw "slot table" straight out of the
-// bytes per the SDK layout, with no heuristics at all. Every frame the MoonBit side reports
-// must have the same (stack slot, value) pair in the raw slot table below; otherwise some
-// read offset is wrong. Module attribution and the call-site evidence are computed
-// independently here too (the module list is parsed from scratch).
+// bytes per the SDK layout, with no heuristics at all. Every stack-backed frame reported by
+// MoonBit must have the same (stack slot, value) pair in the raw slot table below; otherwise
+// some read offset is wrong. Direct register-only CFI/WIN callers have no source slot, so the
+// crosscheck validates their address and module offset against the independently parsed
+// module ranges. Module attribution and call-site evidence are computed independently too.
 //
 // Usage (repo root, requires node):
 //   node testdata/oracle/stack_oracle.js testdata/test.dmp [more.dmp...] > stack_golden.txt
@@ -153,6 +154,7 @@ function report(buf, name, d, kept, mods, ts, label, ctxloc, tid) {
   const thr = ts.find((x) => x.id === tid) || (label.startsWith("thread") ? ts[Number(label.slice(6))] : ts[0]);
   console.log(`#### ${name} ${label} tid=${tid} layout=${t.name} ps=${t.ps}`);
   console.log(`CTX ip=${hx(p.ip)} sp=${hx(p.sp)} bp=${hx(p.bp)}`);
+  console.log("MODULES " + JSON.stringify(mods.map((m) => ({ base: hx(m.base), size: hx(m.size), name: m.name }))));
   if (thr) {
     console.log(
       `WINDOW low=${hx(thr.stkStart)} len=${thr.stkSize} high=${hx(thr.stkStart + thr.stkSize)} ` +

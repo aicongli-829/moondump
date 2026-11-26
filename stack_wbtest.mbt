@@ -240,6 +240,7 @@ fn synth_walk(
   arch~ : UInt16 = 9,
   ft~ : FunctionTableInfo? = None,
   opts~ : StackWalkOptions = stack_walk_options_default(),
+  store~ : SymbolStore? = None,
 ) -> StackWalk raise ParseError {
   let entries = d.stream_directory()
   let threads = match d.threads(entries) {
@@ -259,7 +260,7 @@ fn synth_walk(
     None => abort("synthetic dump has no context")
     Some(c) => c
   }
-  d.walk_thread_stack(map, modules, ft, t, ctx, opts)
+  d.walk_thread_stack_with_symbols(map, modules, ft, t, ctx, opts, store)
 }
 
 ///|
@@ -618,8 +619,8 @@ test "module_debug_id is exactly the breakpad scheme" {
 
 ///|
 /// A symbol table that matches synthetic module A: FUNC covers 0x1000..0x1100,
-/// line numbers only cover 0x1040..0x1048, a PUBLIC sits at 0x1500, plus one unexplained
-/// STACK CFI line.
+/// line numbers only cover 0x1040..0x1048, a PUBLIC sits at 0x14ff so a return
+/// address of 0x1500 resolves at PC-1, plus one parsed STACK CFI INIT line.
 fn sym_text(id : String, name : String) -> String {
   "MODULE windows amd64 " +
   id +
@@ -630,7 +631,7 @@ fn sym_text(id : String, name : String) -> String {
   "FILE 1 src/nt/other.c\n" +
   "FUNC 0 1000 100 ntdll!NtWaitForSingleObject\n" +
   "1040 8 7 0\n" +
-  "PUBLIC 1 1500 0 ntdll!SomeExport\n" +
+  "PUBLIC 1 14ff 0 ntdll!SomeExport\n" +
   "STACK CFI INIT 1000 100 .cfa: $rsp 8 +\n"
 }
 
@@ -670,7 +671,7 @@ test "symbolization: function with line numbers, PUBLIC fallback, unresolved whe
   )
   assert_eq(lines[1], "ntdll!SomeExport public+0x0")
   assert_eq(lines[2], "(unresolved)")
-  assert_eq(lines[3], "ntdll!NtWaitForSingleObject func+0x8")
+  assert_eq(lines[3], "ntdll!NtWaitForSingleObject func+0x7")
   // Symbol starts are RVAs relative to the image base; the report must reconcile them with the
   // offsets shown on the frame
   let t0 = symbolize_frame(w.frames[0], mods, store)
@@ -713,11 +714,12 @@ test "symbolization: fall back to the PDB name when the id mismatches, then to t
       by_file,
       "b.sym",
       "MODULE windows amd64 111111111111111111111111111111111 app.exe\n" +
-      "PUBLIC 0 500 0 app!Entry\n",
+      "PUBLIC 0 4ff 0 app!Entry\n",
     ),
   )
   let frame_b : StackFrame = {
     address: 0x7ff10000_0500UL,
+    lookup_address: Some(0x7ff10000_04ffUL),
     stack_address: Some(0x10_0140UL),
     kind: "scan",
     module_index: Some(1),
@@ -752,6 +754,7 @@ test "symbolization: fall back to the PDB name when the id mismatches, then to t
   // A frame with no module attribution: not even an in-module offset can be constructed
   let loose : StackFrame = {
     address: 0x1234UL,
+    lookup_address: Some(0x1233UL),
     stack_address: Some(0x10_0140UL),
     kind: "scan",
     module_index: None,
@@ -761,4 +764,80 @@ test "symbolization: fall back to the PDB name when the id mismatches, then to t
     return_site: "unknown",
   }
   assert_eq(symbolize_frame(loose, mods, dup).status, "no_module")
+}
+
+///|
+test "return-address symbol lookup uses the architecture-adjusted address" {
+  let d = synth(ip=sk_mod_a + 0x1040UL, sp=sk_stack_low + 0x100UL, fp=0UL)
+  let mods = synth_modules(d)
+  let store = unwind_store(
+    "MODULE windows amd64 " +
+    sk_id_a +
+    " ntdll.pdb\n" +
+    "FUNC 0 1000 10 caller\n" +
+    "FUNC 0 1010 10 next\n",
+  )
+  let returned : StackFrame = {
+    address: sk_mod_a + 0x1010UL,
+    lookup_address: Some(sk_mod_a + 0x100fUL),
+    stack_address: Some(sk_stack_low + 0x118UL),
+    kind: "cfi",
+    module_index: Some(0),
+    module_name: mods[0].name,
+    offset: Some(0x1010UL),
+    in_function_table: None,
+    return_site: "unknown",
+  }
+  let current : StackFrame = {
+    address: sk_mod_a + 0x1010UL,
+    lookup_address: None,
+    stack_address: None,
+    kind: "context",
+    module_index: Some(0),
+    module_name: mods[0].name,
+    offset: Some(0x1010UL),
+    in_function_table: None,
+    return_site: "unknown",
+  }
+  let ret_sym = symbolize_frame(returned, mods, store)
+  assert_eq(ret_sym.name, "caller")
+  assert_eq(ret_sym.offset, Some(0xfUL))
+  assert_eq(symbolize_frame(current, mods, store).name, "next")
+}
+
+///|
+test "scan merges only truly adjacent duplicate code slots" {
+  let d = synth(ip=sk_mod_a + 0x1040UL, sp=sk_stack_low + 0x100UL, fp=0UL, slots=[
+    (0x100, sk_mod_b + 0x500UL),
+    (0x108, sk_mod_b + 0x500UL),
+    (0x110, sk_mod_b + 0x500UL),
+    (0x118, 0x1234UL),
+    (0x120, sk_mod_b + 0x500UL),
+  ])
+  let w = synth_walk(d)
+  assert_eq(w.frames.length(), 3)
+  assert_eq(w.frames[1].stack_address, Some(sk_stack_low + 0x100UL))
+  assert_eq(w.frames[2].stack_address, Some(sk_stack_low + 0x120UL))
+  assert_true(w.notes.join("\n").contains("scan merged 2 consecutive slots"))
+}
+
+///|
+test "negative frame limits are clamped to zero and recounted" {
+  let d = synth(
+    ip=sk_mod_a + 0x1040UL,
+    sp=sk_stack_low + 0x100UL,
+    fp=sk_stack_low + 0x200UL,
+    slots=[(0x208, sk_mod_a + 0x1008UL), (0x220, 0UL)],
+  )
+  let opts : StackWalkOptions = {
+    max_frames: -1,
+    max_scan_bytes: 4096L,
+    scan: true,
+  }
+  let w = synth_walk(d, opts~)
+  assert_eq(w.frames.length(), 1)
+  assert_eq(w.fp_frames, 0)
+  assert_eq(w.cfi_frames, 0)
+  assert_eq(w.win_frames, 0)
+  assert_true(w.notes.join("\n").contains("negative max_frames treated as 0"))
 }

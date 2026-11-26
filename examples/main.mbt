@@ -259,6 +259,10 @@ fn print_frames(
     w.pointer_size.to_string() + " bytes",
     "frames",
     total.to_string(),
+    "cfi frames",
+    w.cfi_frames.to_string(),
+    "win frames",
+    w.win_frames.to_string(),
     "fp frames",
     w.fp_frames.to_string(),
   ]
@@ -363,7 +367,15 @@ fn show_stack(dump : @lib.Dump, entries : Array[@lib.StreamEntry]) -> Unit {
             Some(c) => {
               let opts = @lib.stack_walk_options_default()
               let walked = try
-                dump.walk_thread_stack(memory_map, list.modules, ft, t, c, opts)
+                dump.walk_thread_stack_with_symbols(
+                  memory_map,
+                  list.modules,
+                  ft,
+                  t,
+                  c,
+                  opts,
+                  Some(store),
+                )
               catch {
                 err => {
                   println("stack walk: cannot walk " + @lib.describe_error(err))

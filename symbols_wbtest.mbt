@@ -27,7 +27,7 @@ fn sym_sample() -> String {
 }
 
 ///|
-test ".sym: how many of the five record kinds are collected, CFI lines only counted" {
+test ".sym: symbol records and STACK CFI rules are collected" {
   let sf = parse_symbol_file(sym_sample())
   assert_true(sf.valid)
   assert_eq(sf.os, "Windows")
@@ -39,14 +39,56 @@ test ".sym: how many of the five record kinds are collected, CFI lines only coun
   assert_eq(sf.files.length(), 2)
   assert_eq(sf.files[1], "C:\\nt\\main.cpp")
   assert_eq(sf.line_records, 2L)
-  // Two STACK CFI* lines plus one unrecognized line: counted only, not interpreted
-  assert_eq(sf.other_records, 3L)
+  assert_eq(sf.cfi_records, 2L)
+  assert_eq(sf.win_records, 0L)
+  assert_eq(sf.stack_rules.length(), 2)
+  assert_eq(sf.stack_rules[0].kind, CfiInit)
+  assert_eq(sf.stack_rules[0].address, 0x1000UL)
+  assert_eq(sf.stack_rules[0].size, 0x40UL)
+  assert_eq(sf.stack_rules[0].body, ".cfa: $rsp 8 +")
+  assert_eq(sf.stack_rules[1].kind, Cfi)
+  assert_eq(sf.stack_rules[1].address, 0x1004UL)
+  // One unrecognized line; STACK records are no longer opaque "other" lines.
+  assert_eq(sf.other_records, 1L)
   assert_eq(sf.bad_records, 0L)
   assert_eq(sf.total_function_size, 0x40UL)
   assert_true(sf.ascending)
   // The name is "from the 5th token to end of line"; backticks are part of the name
   assert_eq(sf.functions[0].name, "`ntdll!Foo`")
   assert_eq(sf.functions[1].size, 0UL)
+}
+
+///|
+/// A malformed record with a readable address and extent must stay addressable.
+/// Dropping it would make a broken INIT/delta/WIN look like missing metadata and
+/// could silently enable heuristic unwinding at that exact step.
+test ".sym: addressable malformed STACK records remain fail-closed markers" {
+  let sf = parse_symbol_file(
+    "MODULE windows amd64 ID name.pdb\n" +
+    "STACK CFI INIT 1000 40\n" +
+    "STACK CFI 1004\n" +
+    "STACK WIN 4 1040 40 0 0 broken 0 0 0 1 $eip 1 + $eip =\n" +
+    "STACK WIN 4 1080\n",
+  )
+  assert_eq(sf.stack_rules.length(), 3)
+  assert_eq(sf.stack_rules[0].kind, CfiInit)
+  assert_eq(sf.stack_rules[0].address, 0x1000UL)
+  assert_eq(sf.stack_rules[0].size, 0x40UL)
+  assert_true(sf.stack_rules[0].malformed)
+  assert_eq(sf.stack_rules[1].kind, Cfi)
+  assert_eq(sf.stack_rules[1].address, 0x1004UL)
+  assert_eq(sf.stack_rules[1].size, 0UL)
+  assert_true(sf.stack_rules[1].malformed)
+  assert_eq(sf.stack_rules[2].kind, Win)
+  assert_eq(sf.stack_rules[2].address, 0x1040UL)
+  assert_eq(sf.stack_rules[2].size, 0x40UL)
+  assert_true(sf.stack_rules[2].malformed)
+  // The final WIN has no size, so it cannot be located safely and is counted
+  // without inventing a zero-sized rule.
+  assert_eq(sf.bad_stack_records, 4L)
+  assert_eq(sf.cfi_records, 0L)
+  assert_eq(sf.win_records, 0L)
+  assert_eq(sf.other_records, 0L)
 }
 
 ///|

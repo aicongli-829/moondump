@@ -11,15 +11,16 @@
 ///! offline dump_syms output to check this against, so both are accepted —
 ///! once a real sample arrives it will settle the question and one form is kept.
 ///!
-///! Unwinding rule lines such as `STACK CFI INIT` / `STACK CFI` / `STACK WIN`
-///! are **only counted, never interpreted**: their rule syntax has no
-///! authoritative offline source, and by this project's rule of "no parser
-///! without an authority" it is better to let the caller see "there are N
-///! unused lines here" than to guess at semantics.
+///! Unwinding records are parsed into data and evaluated by `unwind.mbt`:
+///! `STACK CFI INIT`, `STACK CFI`, and `STACK WIN`. They are never treated as
+///! opaque counters. Unsupported expressions remain visible in `stack_rules`
+///! and cause a deterministic walk to stop rather than silently fall back to
+///! an approximate frame for that step.
 ///!
 ///! Parsing never raises: a `.sym` is a file people hand-edit, so bad lines are
 ///! the norm rather than the exception. Everything falls into counters
-///! (`bad_records` / `other_records`), and the caller decides how to report it.
+///! (`bad_records` / `bad_stack_records` / `other_records`), and the caller
+///! decides how to report it.
 
 ///|
 /// A `LINE` record: `size` bytes starting at `address` belong to line `line`
@@ -92,6 +93,43 @@ pub extend ResolvedFrame with Debug::{to_repr}
 pub extend ResolvedFrame with Eq::{equal, not_equal}
 
 ///|
+/// One parsed unwind record. Addresses are module-relative RVAs, as with FUNC.
+/// `body` is the expression after the address (and size for INIT/WIN); parsing
+/// its grammar belongs to the evaluator so a future unsupported opcode cannot
+/// invalidate otherwise usable symbol records.
+#derive(Eq, Debug)
+pub(all) enum SymStackRuleKind {
+  CfiInit
+  Cfi
+  Win
+}
+
+///|
+pub extend SymStackRuleKind with Debug::{to_repr}
+
+///|
+pub extend SymStackRuleKind with Eq::{equal, not_equal}
+
+///|
+#derive(Eq, Debug)
+pub(all) struct SymStackRule {
+  address : UInt64
+  /// Function/rule extent for INIT and WIN; zero for a delta CFI row.
+  size : UInt64
+  kind : SymStackRuleKind
+  body : String
+  /// True when the record has a usable address/extent but malformed syntax.
+  /// Such a rule remains addressable so unwinding fails closed at that step.
+  malformed : Bool
+}
+
+///|
+pub extend SymStackRule with Debug::{to_repr}
+
+///|
+pub extend SymStackRule with Eq::{equal, not_equal}
+
+///|
 /// The parsed result of one `.sym` file.
 #derive(Eq, Debug)
 pub(all) struct SymbolFile {
@@ -106,10 +144,18 @@ pub(all) struct SymbolFile {
   files : Array[String]
   functions : Array[SymFunction]
   publics : Array[SymPublic]
+  /// Parsed STACK CFI INIT / STACK CFI / STACK WIN records, in file order.
+  stack_rules : Array[SymStackRule]
   /// Number of `LINE` records
   line_records : Int64
-  /// Number of `STACK CFI*` / `STACK WIN` / unrecognized-keyword lines
+  /// Number of STACK CFI INIT / STACK CFI records
+  cfi_records : Int64
+  /// Number of STACK WIN records
+  win_records : Int64
+  /// Number of unrecognized-keyword lines
   other_records : Int64
+  /// Number of STACK records whose address/size fields or required syntax could not be read
+  bad_stack_records : Int64
   /// Number of lines whose keyword is known but whose fields could not be read
   /// (truncation, stray characters in hex values, etc.)
   bad_records : Int64
@@ -140,6 +186,8 @@ pub(all) struct SymbolStore {
   /// Files that were read but had no valid `MODULE` line; not a single one is
   /// silently dropped
   rejected : Array[String]
+  /// Exact RSDS-matched PE images for native AMD64 binary unwinding.
+  images : Array[BinaryX64Image]
 }
 
 ///|
@@ -150,7 +198,23 @@ pub extend SymbolStore with Eq::{equal, not_equal}
 
 ///|
 pub fn symbol_store_new() -> SymbolStore {
-  { loaded: [], rejected: [], }
+  { loaded: [], rejected: [], images: [], }
+}
+
+///|
+pub fn symbol_store_add_image(store : SymbolStore, data : Bytes) -> Bool {
+  match binary_x64_image(data) {
+    None => false
+    Some(image) => {
+      for existing in store.images {
+        if existing.debug_id == image.debug_id {
+          return false
+        }
+      }
+      store.images.push(image)
+      true
+    }
+  }
 }
 
 ///|
@@ -215,7 +279,11 @@ pub fn symbol_store_match_count(
   for (_, sf) in store.loaded {
     let by_id = want_id.length() > 0 &&
       normalize_debug_id(sf.debug_id) == want_id
-    let by_name = want_name.length() > 0 && lower_ascii(sf.name) == want_name
+    let by_name = want_name.length() > 0 &&
+      (
+        lower_ascii(sf.name) == want_name ||
+        lower_ascii(basename_of(sf.name)) == want_name
+      )
     if by_id || by_name {
       n = n + 1
     }
@@ -248,13 +316,17 @@ priv struct SymParse {
   mut name : String
   mut valid : Bool
   mut line_records : Int64
+  mut cfi_records : Int64
+  mut win_records : Int64
   mut other_records : Int64
+  mut bad_stack_records : Int64
   mut bad_records : Int64
   mut total_function_size : UInt64
   mut ascending : Bool
   files : Array[String]
   functions : Array[SymFunction]
   publics : Array[SymPublic]
+  stack_rules : Array[SymStackRule]
 }
 
 ///|
@@ -307,13 +379,17 @@ pub fn parse_symbol_file(text : String) -> SymbolFile {
     name: "",
     valid: false,
     line_records: 0L,
+    cfi_records: 0L,
+    win_records: 0L,
     other_records: 0L,
+    bad_stack_records: 0L,
     bad_records: 0L,
     total_function_size: 0UL,
     ascending: true,
     files: [],
     functions: [],
     publics: [],
+    stack_rules: [],
   }
   // Line records belong to the most recent FUNC: that is how the Breakpad format works
   let mut current : Int32 = -1
@@ -405,8 +481,10 @@ pub fn parse_symbol_file(text : String) -> SymbolFile {
     } else if tokens.length() == 4 && starts_with_hex(head) {
       // dump_syms' real spelling: four bare numbers right after a FUNC, no keyword
       attach_line(b, current, tokens, 0)
+    } else if head == "STACK" {
+      attach_stack_rule(b, line, tokens)
     } else {
-      // STACK CFI INIT / STACK CFI / STACK WIN / keywords that may be added in the future
+      // Keywords that may be added in the future
       b.other_records = b.other_records + 1L
     }
   }
@@ -418,12 +496,163 @@ pub fn parse_symbol_file(text : String) -> SymbolFile {
     files: b.files,
     functions: b.functions,
     publics: b.publics,
+    stack_rules: b.stack_rules,
     line_records: b.line_records,
+    cfi_records: b.cfi_records,
+    win_records: b.win_records,
     other_records: b.other_records,
+    bad_stack_records: b.bad_stack_records,
     bad_records: b.bad_records,
     total_function_size: b.total_function_size,
     ascending: b.ascending,
     valid: b.valid,
+  }
+}
+
+///|
+/// Parse STACK CFI INIT <address> <size> <expression>,
+/// STACK CFI <address> <expression>, and STACK WIN <type> <address> <size>
+/// <metadata> <program>. The expression/program is kept verbatim: evaluation must report an
+/// unsupported construct at the exact frame where it occurs.
+fn attach_stack_rule(
+  b : SymParse,
+  line : String,
+  tokens : Array[String],
+) -> Unit {
+  if tokens.length() < 2 {
+    b.other_records = b.other_records + 1L
+  } else if tokens[1] == "CFI" {
+    if tokens.length() >= 3 && tokens[2] == "INIT" {
+      attach_stack_rule_sized(b, line, tokens, CfiInit, 3, 5)
+    } else {
+      attach_stack_rule_delta(b, line, tokens)
+    }
+  } else if tokens[1] == "WIN" {
+    attach_stack_rule_win(b, line, tokens)
+  } else {
+    b.other_records = b.other_records + 1L
+  }
+}
+
+///|
+fn reject_stack_rule(
+  b : SymParse,
+  address : UInt64,
+  size : UInt64,
+  kind : SymStackRuleKind,
+  body : String,
+) -> Unit {
+  b.stack_rules.push({ address, size, kind, body, malformed: true, })
+  b.bad_stack_records = b.bad_stack_records + 1L
+}
+
+///|
+fn attach_stack_rule_delta(
+  b : SymParse,
+  line : String,
+  tokens : Array[String],
+) -> Unit {
+  if tokens.length() >= 3 {
+    match parse_hex64(tokens[2]) {
+      None => b.bad_stack_records = b.bad_stack_records + 1L
+      Some(address) =>
+        if tokens.length() >= 4 {
+          b.stack_rules.push({
+            address,
+            size: 0UL,
+            kind: Cfi,
+            body: rest_of(line, 3),
+            malformed: false,
+          })
+          b.cfi_records = b.cfi_records + 1L
+        } else {
+          reject_stack_rule(b, address, 0UL, Cfi, "")
+        }
+    }
+  } else {
+    b.bad_stack_records = b.bad_stack_records + 1L
+  }
+}
+
+///|
+/// WIN has eight hexadecimal metadata fields after the frame type. Keep the
+/// complete header in `body` so FPO and FrameData evaluation use the same
+/// authoritative field order; `size` is the code-size field used for lookup.
+fn attach_stack_rule_win(
+  b : SymParse,
+  line : String,
+  tokens : Array[String],
+) -> Unit {
+  if tokens.length() < 5 {
+    b.bad_stack_records = b.bad_stack_records + 1L
+  } else {
+    match (parse_hex64(tokens[3]), parse_hex64(tokens[4])) {
+      (Some(address), Some(size)) => {
+        let mut ok = tokens.length() >= 13
+        let mut i = 2
+        while ok && i < 12 {
+          match parse_hex64(tokens[i]) {
+            Some(_) => ()
+            None => ok = false
+          }
+          i = i + 1
+        }
+        if ok {
+          b.stack_rules.push({
+            address,
+            size,
+            kind: Win,
+            body: rest_of(line, 2),
+            malformed: false,
+          })
+          b.win_records = b.win_records + 1L
+        } else {
+          reject_stack_rule(b, address, size, Win, rest_of(line, 2))
+        }
+      }
+      _ => b.bad_stack_records = b.bad_stack_records + 1L
+    }
+  }
+}
+
+///|
+fn attach_stack_rule_sized(
+  b : SymParse,
+  line : String,
+  tokens : Array[String],
+  kind : SymStackRuleKind,
+  address_index : Int32,
+  body_index : Int32,
+) -> Unit {
+  if tokens.length() > address_index + 1 {
+    match
+      (
+        parse_hex64(tokens[address_index]),
+        parse_hex64(tokens[address_index + 1]),
+      ) {
+      (Some(address), Some(size)) =>
+        if tokens.length() > body_index {
+          b.stack_rules.push({
+            address,
+            size,
+            kind,
+            body: rest_of(line, body_index),
+            malformed: false,
+          })
+          if kind == CfiInit {
+            b.cfi_records = b.cfi_records + 1L
+          } else {
+            b.win_records = b.win_records + 1L
+          }
+        } else {
+          // The extent is usable, so retain an addressable marker instead of
+          // silently treating this INIT as absent and allowing heuristic fallback.
+          reject_stack_rule(b, address, size, kind, "")
+        }
+      _ => b.bad_stack_records = b.bad_stack_records + 1L
+    }
+  } else {
+    b.bad_stack_records = b.bad_stack_records + 1L
   }
 }
 
@@ -438,7 +667,7 @@ fn attach_line(
   tokens : Array[String],
   off : Int32,
 ) -> Unit {
-  if current < 0 {
+  if current < 0 || tokens.length() < off + 4 {
     b.bad_records = b.bad_records + 1L
   } else {
     let addr = parse_hex64(tokens[off])
@@ -581,26 +810,32 @@ fn parse_dec64(s : String) -> Int64? {
     } else if chars[0] == '+' {
       i = i + 1
     }
-    let mut v : Int64 = 0L
+    let mut v : UInt64 = 0UL
+    let limit = if neg {
+      0x8000_0000_0000_0000UL
+    } else {
+      0x7fff_ffff_ffff_ffffUL
+    }
     let mut ok = i < chars.length()
     while i < chars.length() {
       let d = chars[i].to_int() - 48
       if d < 0 || d > 9 {
         ok = false
-      } else if v > 922337203685477580L {
-        // Int64::MAX / 10; one more multiply by 10 would overflow
+      } else if v > (limit - d.to_uint64()) / 10UL {
         ok = false
       } else {
-        v = v * 10L + d.to_int64()
+        v = v * 10UL + d.to_uint64()
       }
       i = i + 1
     }
     if !ok {
       None
-    } else if neg {
-      Some(0L - v)
+    } else if !neg {
+      Some(v.reinterpret_as_int64())
+    } else if v == 0x8000_0000_0000_0000UL {
+      Some(-9223372036854775808L)
     } else {
-      Some(v)
+      Some(0L - v.reinterpret_as_int64())
     }
   }
 }

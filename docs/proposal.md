@@ -39,7 +39,9 @@
   源码注释里逐条标了行号）。
 - 行为参照与边界情况处理：`rust-minidump`（**MIT 许可**，非双许可），
   特别是它对畸形 RVA、越界流、Memory64List 重叠区间的容忍策略；Breakpad 的
-  `minidump_format.h` 与符号文件（`.sym`）格式文档用于流编号与符号规则核对。
+  `minidump_format.h`、`docs/symbol_files.md`、`cfi_frame_info.cc`、
+  `postfix_evaluator-inl.h` 与 `stackwalker_x86.cc` 用于流编号、符号规则和 CFI/WIN
+  展开语义核对。
 - 测试语料：`rust-minidump/testdata`（MIT，许可证全文随附）。本机 WER 生成的真实转储
   含进程内存与用户名路径，**只用于本地对拍，不进仓库**。
 - 上述来源在各源文件头部注释与 README 的 Acknowledgement 一节逐条列出。
@@ -50,11 +52,13 @@
 | --- | --- |
 | W1 | header / 流目录 / RVA 边界检查 / MINIDUMP_STRING(UTF-16LE)；CLI 打印概览与流表；合成 + 真实转储冒烟 |
 | W2 | SystemInfo / ModuleList(+VS_FIXEDFILEINFO) / MiscInfo / CommentStream；统一 MemoryReader（MemoryList 与 Memory64List，优先后者，越界裁剪） |
-| W3 | ThreadList / ThreadExList / ExceptionStream（异常码命名、访问违例读写地址、上下文按架构长度）/ MemoryInfoList / UnloadedModuleList；CLI `--json` 输出，字段名对齐 `minidump-stackwalk --json` |
-| W4 | 长尾流补齐（UnloadedModuleList / HandleData / FunctionTable / ThreadInfoList / ThreadNames）、Breakpad `.sym` 符号表 + 栈回溯、真实语料回归测试（逐个 dmp 断言关键字段）、README + 可运行示例、`moon info`/`moon fmt`/覆盖率清理、错误信息中文化、发布 tag |
+| W3 | ThreadList / ThreadExList / ExceptionStream（异常码命名、访问违例读写地址、上下文按架构长度）/ MemoryInfoList / UnloadedModuleList；CLI `--json` 输出（原计划对齐其它工具，后改为自有 schema，见下文） |
+| W4 | 长尾流补齐（UnloadedModuleList / HandleData / FunctionTable / ThreadInfoList / ThreadNames）、Breakpad `.sym` 符号与 `STACK CFI INIT`/`STACK CFI`/`STACK WIN` 确定性展开、真实语料回归、README + 可运行示例、`moon info`/`moon fmt`、公开代码与消息统一英文、发布 tag |
 
-**明确不做**（避免范围失控）：PDB 解析与符号服务器下载（`.pdb`/`msdl.microsoft.com` 都不碰，
-符号只走 Breakpad 文本 `.sym`）、CPU 上下文寄存器级模拟、流内容之外的任何"分析判断"。
+**原计划明确不做**（避免范围失控）：PDB 解析与符号服务器下载、CPU 上下文寄存器级模拟、
+流内容之外的任何"分析判断"。后续新增了独立 Python 辅助命令，读取 PDB 公共符号、
+按 GUID+age 从指定服务器下载并缓存 PDB。匹配 PE 的 `.pdata/.xdata` x64 展开
+随后已移植到 MoonBit CLI；Python 版本保留作独立对拍，能力边界见 README。
 
 **计划里被我自己改掉的一条**：W3 那行写的"字段名对齐 `minidump-stackwalk --json`"没有按原样执行。
 原因很具体：这台机器上跑 `minidump-stackwalk` 需要联网装 crate 或下载预编译二进制，
@@ -85,11 +89,14 @@ CLI 输出、README 摘录、代码注释统一用英文后，可检索性（报
    两种输出的字段取值必须同源（同一帧的 `kind`/地址/槽位/模块归属一致），
    且 `--json` 的文本要经过 `stringify → JSON.parse` 读回来再断言，只查内存里的 `Json` 值不算数。
 5. 仓库公开、持续提交、Issue/PR 记录完整，README 顶部写明移植与参考来源。
-6. 栈回溯：除上下文帧（崩溃现场那条帧本来就是上下文给的）外，每一帧的
-   `(栈槽地址, 指令地址)` 必须在一支独立脚本按 SDK 的 `MINIDUMP_THREAD` /
-   `CONTEXT` 布局硬读出来的原始槽位表里原样出现；模块归属由脚本按模块表区间
-   独立重算一遍再比。这一条把"回溯器自己骗自己"排除了出去。
-   本次实测：`test.dmp` 对上 80 帧、`invalid-parameter.dmp` 对上 135 帧，`bad` 都是 0。
+6. 栈回溯：从栈读取的 `cfi`/`win`/`fp`/`scan` 帧，其 `(栈槽地址, 指令地址)`
+   必须在一支独立脚本按 SDK 的 `MINIDUMP_THREAD` / `CONTEXT` 布局硬读出来的
+   原始槽位表里原样出现；寄存器直接恢复、没有栈槽的 `cfi`/`win` 帧则按独立
+   解析的模块区间核对地址与模块内偏移。另有按 Breakpad 语义手工推导的合成
+   CFI/WIN 测试，直接断言调用者 IP/SP、INIT/增量行选择、PC 回退、WIN 优先与
+   fail-closed 边界，不把实现自己的输出当成期望值。五份公开转储的独立对拍结果为：
+   `test.dmp` 80 帧、`simple-crashpad.dmp` 4 帧、`linux-mini.dmp` 15 帧、
+   `invalid-parameter.dmp` 138 帧、`full-dump.dmp` 32 帧，`bad` 均为 0。
 
 **验证方法**（在没有可对照工具的环境下怎么保证正确）：三层。
 第一层是格式文档 —— 偏移、宽度、枚举值逐条抄自 `minidumpapiset.h` / Crashpad 文档，
@@ -113,7 +120,11 @@ CLI 输出、README 摘录、代码注释统一用英文后，可检索性（报
   UnloadedModuleList=14、MiscInfo=15、MemoryInfoList=16、ThreadInfoList=17、Token=19、
   SystemMemoryInfo=21、ProcessVmCounters=22、IptTrace=23、ThreadNames=24 等），
   并有对照测试钉住，防止抄错。
-- 101 个测试全部通过（wasm 与 native 两个后端各跑一遍）；CLI 已在**本机真实 WER
+- 134 个 MoonBit 测试全部通过（wasm 与 native 两个后端各跑一遍），另有 32 个
+  Python 与原生 CLI 集成测试；本机生成的优化 MSVC EXE/PDB/转储三件套已验证 MoonBit
+  原生二进制 x64 展开 5 帧及 3,812 条 PDB 公共符号。独立 `dumpbin` 推导的窄范围 CFI 让 MoonBit
+  CLI 在这份真实优化转储的 `--no-scan` 模式下恢复 3 帧，栈槽 oracle 为 `bad=0`；
+  CLI 已在**本机真实 WER
   崩溃转储（15,759,507 字节，15 条流，113 张函数表、47 个线程名、8 条已卸载模块）**上
   跑通：正确识别 ThreadList/ModuleList/UnloadedModuleList/FunctionTable/MemoryList/
   Exception/SystemInfo/MiscInfo/SystemMemoryInfo/ProcessVmCounters/ThreadNames 各流，
@@ -131,15 +142,14 @@ W4 的三块（长尾流、栈回溯 + 符号、`--json`）也都落地并测过
   只在流目录里如实列出编号和长度。猜错偏移比不解析更糟：它会给出看起来很合理的错数据。
   步长这类事仍然靠实测：ThreadNames 的 C 结构按 8 字节对齐会 padding 到 16，
   而实测一条 568 字节的流 `(568-4)/12 = 47` 条整、`/16` 除不尽，所以按紧凑排布读。
-- **栈回溯**：三种帧来源在结果里用 `kind` 分列，绝不混成一类 ——
-  `context`（上下文给的指令指针，永远第一帧，它不是从栈上读出来的）、
-  `fp`（帧指针链，x86 读 `[EBP+4]`、amd64 读 `[RBP+8]`、arm64 读 `[X29+8]`）、
-  `scan`（按指针宽度扫栈窗口，捞回断链之后的帧，代价是局部变量里残留的旧值也会被算进来，
-  所以调用方必须按 `kind` 区别对待；连续同值的槽只出一帧，合并了几个写进 notes）。
-  没做的那一条同样重要：不解释 x64 `UNWIND_INFO`、不解释 `.sym` 里的
-  `STACK CFI`/`STACK WIN`，因此这不是精确展开；这两套规则离线没有可核对的权威来源，
-  按"没有权威就不写解析器"的规矩，宁可近似并在输出里标注，不猜语义。
-  函数表流只作旁证（这个地址有没有被登记过），不参与展开。
+- **栈回溯**：五类帧用 `kind` 分列，绝不混为一类 —— `context`（CONTEXT 的
+  当前 PC）、`cfi`（Breakpad `STACK CFI INIT`/`STACK CFI` 规则展开）、`win`
+  （`STACK WIN` FPO/FrameData 展开）、`fp`（帧指针链近似）、`scan`（栈窗口扫描
+  近似）。CFI 覆盖 CFA/RA/寄存器规则、postfix 运算与解引用、赋值、`.undef`；
+  WIN 覆盖 FPO 元数据、FrameData 程序、`.cbCalleeParams`、有界 RA 探测及重叠优先。
+  缺失规则才允许明确标注的 `fp`/`scan` 回退；规则匹配后失败、畸形或符号匹配歧义
+  都会停止，不把失败步骤伪装成扫描帧。可寻址的畸形 STACK 记录保留为失败标记，
+  防止"坏规则"被误当成"没有规则"。函数表流只作旁证，不参与展开。
 - **符号**：Breakpad 文本 `.sym`（`MODULE`/`FILE`/`FUNC`/行记录/`PUBLIC`），
   匹配顺序是 debug id → pdb 名 → 模块名，`matched_by` 说清是哪一条命中的；
   `SymbolTarget.status` 用六种取值把"为什么没有符号"讲明白
@@ -226,8 +236,12 @@ JSON 必须经 `stringify → @json.parse` 读回来再断言，这样"少了一
 
 ## 9. 已知局限（明写，不用"计划中"糊过去）
 
-- 不做 PDB 解析、不接符号服务器；`.sym` 只读文本，不解释 `STACK CFI`/`STACK WIN`，
-  x64 也不读 `UNWIND_INFO` —— 所以断链处给的是扫描近似，帧的 `kind` 会如实标出来。
+- MoonBit CLI 的 `.sym` 路径已解释 `STACK CFI`/`STACK WIN`，并可通过 `--image` 读取
+  精确 RSDS 匹配的 PE `.pdata/.xdata` 展开 x64 栈。PDB 公共符号和 HTTP(S) 符号服务器
+  仍在独立 Python 辅助命令中实现。辅助命令只解析 PDB 公共符号，不支持源码行、
+  私有函数、压缩 `.pd_` 或所有 x64 epilog 形式；同构建本地三件套已验证，
+  外部符号服务器尚无在线实测。
+  MoonBit CLI 在没有确定性规则时才给 `fp`/`scan` 近似，帧的 `kind` 会如实标出。
 - arm64 的帧指针链按同样形状实现，但离线没有真实 arm64 转储可证；走不通时输出里有
   对应 note，不会静默给出一条错的调用链。
 - 公开语料里没有 WOW64（32 位进程跑在 64 位系统上）样本，所以"异常上下文与线程表
@@ -236,6 +250,5 @@ JSON 必须经 `stringify → @json.parse` 读回来再断言，这样"少了一
   离线也没有可逐字节比对的渠道。参照物只在格式文档层面使用。
 - 本地真实 WER 转储含进程内存与用户名路径，**不进仓库**（`.gitignore` 拦
   `*.dmp`/`testdata/local/`/`_scratch/`），只用于本地对拍，结论写进本文件。
-- 仓库还没有首次提交：提交、公开仓库地址、`moon.mod` 的 `repository` 字段、本文件
-  第 4 行的 GitHub 昵称和 W4 计划里的"发布 tag"是同一件事，都等真实昵称与推送授权确认后
-  一并处理。代码、测试、文档、CI 配置在本地已全部就绪且可复跑。
+- 公开仓库地址与作者标识已确定；本轮 CFI/WIN 与原生 x64 改进已完成本地双后端测试、
+  独立 oracle 对拍与完整 diff 审查。报名时应以公开仓库实际可见的提交为准。
