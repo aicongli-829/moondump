@@ -9,21 +9,64 @@
 ///! `+ "\n" +` — verbose to read but explicit.
 
 ///|
-/// Record formats: `FUNC <index> <address> <size> <name>`, the line record is
+/// Record formats: `FUNC [m] <address> <size> <parameter_size> <name>`, the line record is
 /// the bare four numbers right after it, `<address> <size> <line> <file>`, and
-/// `PUBLIC <index> <address> <size> <name>`.
+/// `PUBLIC [m] <address> <parameter_size> <name>`.
 fn sym_sample() -> String {
   "MODULE Windows amd64 36515fb5-d043-45e4-91f6-72fa2e2878c02 ntdll.pdb\n" +
   "FILE 0 ntdll.pdb\n" +
   "FILE 1 C:\\nt\\main.cpp\n" +
-  "FUNC 0 1000 40 `ntdll!Foo`\n" +
+  "FUNC 1000 40 0 `ntdll!Foo`\n" +
   "1000 10 1 1\n" +
   "101a 26 2 1\n" +
-  "FUNC 1 1040 0 `ntdll!Nop`\n" +
-  "PUBLIC 2 2000 8 `ntdll!Bar`\n" +
+  "FUNC 1040 0 0 `ntdll!Nop`\n" +
+  "PUBLIC 2000 8 `ntdll!Bar`\n" +
   "STACK CFI INIT 1000 40 .cfa: $rsp 8 +\n" +
   "STACK CFI 1004 .cfa: $rsp 8 +\n" +
   "garbage\n"
+}
+
+///|
+test "Breakpad documented FUNC/PUBLIC layouts including optional m" {
+  // docs/symbol_files.md: FUNC [m] address size parameter_size name;
+  // PUBLIC [m] address parameter_size name. No numeric record index exists.
+  let sf = parse_symbol_file(
+    "MODULE windows x86 ID sample.pdb\n" +
+    "FUNC c184 30 8 ordinary function\n" +
+    "FUNC m d000 20 0 folded function\n" +
+    "PUBLIC e000 4 ordinary export\n" +
+    "PUBLIC m f000 0 folded export\n",
+  )
+  assert_eq(sf.bad_records, 0L)
+  assert_eq(sf.functions[0].address, 0xc184UL)
+  assert_eq(sf.functions[0].size, 0x30UL)
+  assert_eq(sf.functions[1].address, 0xd000UL)
+  assert_eq(sf.functions[1].name, "folded function")
+  assert_eq(sf.publics[0].address, 0xe000UL)
+  assert_eq(sf.publics[0].name, "ordinary export")
+  assert_eq(sf.publics[1].address, 0xf000UL)
+  assert_eq(sf.publics[1].name, "folded export")
+}
+
+///|
+test "FILE indices are bounded before narrowing and lookup cannot wrap" {
+  let sf = parse_symbol_file(
+    "FILE 0 good.cpp\nFILE 2147483648 large.cpp\n" +
+    "FILE 4294967296 wrapped.cpp\nFILE 1048576 sparse.cpp\n",
+  )
+  assert_eq(sf.files.length(), 1)
+  assert_eq(sf.bad_records, 3L)
+  assert_eq(symbol_file_file(sf, 4294967296L), "")
+  assert_eq(symbol_file_file(sf, 2147483648L), "")
+  assert_eq(symbol_file_file(sf, 0L), "good.cpp")
+}
+
+///|
+test "line following malformed FUNC cannot attach to previous function" {
+  let sf = parse_symbol_file("FUNC 1000 20 0 good\nFUNC broken\n1000 4 9 0\n")
+  assert_eq(sf.functions.length(), 1)
+  assert_eq(sf.functions[0].lines.length(), 0)
+  assert_eq(sf.bad_records, 2L)
 }
 
 ///|
@@ -99,7 +142,7 @@ test ".sym: addressable malformed STACK records remain fail-closed markers" {
 test ".sym: names and paths taken verbatim to end of line" {
   let sf = parse_symbol_file(
     "MODULE Windows x86 ID  test_app.exe\n" +
-    "FUNC 10 20 30 int   __cdecl  f(void)\n" +
+    "FUNC 20 30 0 int   __cdecl  f(void)\n" +
     "FILE 2 a  b.c\n",
   )
   assert_eq(sf.name, "test_app.exe")
@@ -170,8 +213,8 @@ test ".sym: address lookup - inside function, line-number gap, size 0, PUBLIC, n
 test ".sym: out-of-order FUNC addresses mark not ascending, lookup still correct" {
   let sf = parse_symbol_file(
     "MODULE Windows amd64 ID name.pdb\n" +
-    "FUNC 0 2000 10 second\n" +
-    "FUNC 1 1000 10 first\n",
+    "FUNC 2000 10 0 second\n" +
+    "FUNC 1000 10 0 first\n",
   )
   assert_false(sf.ascending)
   match symbol_file_function_at(sf, 0x2004UL) {
@@ -191,14 +234,14 @@ test ".sym: bad lines counted, good lines still collected" {
   let sf = parse_symbol_file(
     "MODULE Windows amd64 ID\n" +
     "LINE 1000 10 1 0\n" +
-    "FUNC 1 zz 10 bad_addr_hex\n" +
-    "FUNC 1 1000 10\n" +
-    "FUNC 1 11111111111111111 10 addr_too_long\n" +
+    "FUNC zz 10 0 bad_addr_hex\n" +
+    "FUNC 1000 10 0\n" +
+    "FUNC 11111111111111111 10 0 addr_too_long\n" +
     "FILE -1 negative\n" +
     "FILE x bad\n" +
-    "PUBLIC 1 zz 10 bad\n" +
+    "PUBLIC zz 10 bad\n" +
     "1000 4 7 0\n" +
-    "FUNC 1 3000 10 good_after_bad\n",
+    "FUNC 3000 10 0 good_after_bad\n",
   )
   // A MODULE with only 4 tokens is not valid
   assert_false(sf.valid)
@@ -219,7 +262,7 @@ test ".sym: bad lines counted, good lines still collected" {
 test ".sym: CRLF and tab separators both readable" {
   let sf = parse_symbol_file(
     "MODULE Windows amd64 ID name.pdb\r\n" +
-    "FUNC\t0\t1000\t40\tfoo()\r\n" +
+    "FUNC\t1000\t40\t0\tfoo()\r\n" +
     "1000\t40\t9\t1\r\n" +
     "FILE 1 src.c\r\n",
   )
@@ -260,7 +303,7 @@ test "symbol store: match by id, fall back to name, bad files go to rejected" {
   assert_eq(store.loaded.length(), 1)
   // Files without a MODULE line are not accepted, but they do not silently vanish either
   assert_false(
-    symbol_store_add(store, "b/broken.sym", "FUNC 1 1000 10 orphan\n"),
+    symbol_store_add(store, "b/broken.sym", "FUNC 1000 10 0 orphan\n"),
   )
   assert_eq(store.rejected.length(), 1)
   assert_eq(store.loaded.length(), 1)

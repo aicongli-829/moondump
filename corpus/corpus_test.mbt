@@ -423,15 +423,15 @@ test "crash-site stack walk: handwritten .sym hit by the real corpus debug id" {
   let sym = "MODULE windows x86 5A9832E5287241C1838ED98914E9B7FF1 c:\\test_app.pdb\n" +
     "FILE 0 src/main.c\n" +
     "FILE 1 src/util.c\n" +
-    "FUNC 0 4280 40 test_app!crash_here\n" +
+    "FUNC 4280 40 0 test_app!crash_here\n" +
     "4280 18 3 0\n" +
     "4298 4 13 1\n" +
     "429c 4 14 1\n" +
-    "FUNC 1 41f0 20 test_app!worker_body\n" +
+    "FUNC 41f0 20 0 test_app!worker_body\n" +
     "41f0 20 7 0\n" +
-    "FUNC 2 4100 40 test_app!start_worker\n" +
+    "FUNC 4100 40 0 test_app!start_worker\n" +
     "4100 40 2 0\n" +
-    "PUBLIC 3 53e0 10 test_app!run_loop\n"
+    "PUBLIC 53e0 10 test_app!run_loop\n"
   let ok = @lib.symbol_store_add(store, "inline:test_app.sym", sym)
   assert_true(ok)
   assert_eq(
@@ -443,7 +443,7 @@ test "crash-site stack walk: handwritten .sym hit by the real corpus debug id" {
     far,
     "inline:far.sym",
     "MODULE windows x86 5A9832E5287241C1838ED98914E9B7FF1 c:\\test_app.pdb\n" +
-    "PUBLIC 0 9000 0 test_app!much_later\n",
+    "PUBLIC 9000 0 test_app!much_later\n",
   )
   assert_true(ok2)
   let byfile = @lib.symbol_store_new()
@@ -451,7 +451,7 @@ test "crash-site stack walk: handwritten .sym hit by the real corpus debug id" {
     byfile,
     "inline:byname.sym",
     "MODULE windows x86 111111111111111111111111111111111 test_app.exe\n" +
-    "FUNC 0 4280 40 test_app!crash_here\n",
+    "FUNC 4280 40 0 test_app!crash_here\n",
   )
   assert_true(ok3)
   assert_eq(

@@ -629,9 +629,9 @@ fn sym_text(id : String, name : String) -> String {
   "\n" +
   "FILE 0 src/nt/pause.c\n" +
   "FILE 1 src/nt/other.c\n" +
-  "FUNC 0 1000 100 ntdll!NtWaitForSingleObject\n" +
+  "FUNC 1000 100 0 ntdll!NtWaitForSingleObject\n" +
   "1040 8 7 0\n" +
-  "PUBLIC 1 14ff 0 ntdll!SomeExport\n" +
+  "PUBLIC 14ff 0 ntdll!SomeExport\n" +
   "STACK CFI INIT 1000 100 .cfa: $rsp 8 +\n"
 }
 
@@ -714,7 +714,7 @@ test "symbolization: fall back to the PDB name when the id mismatches, then to t
       by_file,
       "b.sym",
       "MODULE windows amd64 111111111111111111111111111111111 app.exe\n" +
-      "PUBLIC 0 4ff 0 app!Entry\n",
+      "PUBLIC 4ff 0 app!Entry\n",
     ),
   )
   let frame_b : StackFrame = {
@@ -774,8 +774,8 @@ test "return-address symbol lookup uses the architecture-adjusted address" {
     "MODULE windows amd64 " +
     sk_id_a +
     " ntdll.pdb\n" +
-    "FUNC 0 1000 10 caller\n" +
-    "FUNC 0 1010 10 next\n",
+    "FUNC 1000 10 0 caller\n" +
+    "FUNC 1010 10 0 next\n",
   )
   let returned : StackFrame = {
     address: sk_mod_a + 0x1010UL,

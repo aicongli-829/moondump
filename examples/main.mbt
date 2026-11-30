@@ -231,7 +231,7 @@ fn show_memory(dump : @lib.Dump, entries : Array[@lib.StreamEntry]) -> Unit {
 /// `5A9832E5-2872-41C1-838E-D98914E9B7FF/1`. Only with it can the example produce `ok` instead of
 /// `(empty_store)` on every frame; in real use run `moon run cmd/main -- <file> --symbols <dir>`
 /// to collect a symbol directory recursively — do not bake `.sym` text into the code.
-let demo_sym : String = "MODULE windows x86 5A9832E5287241C1838ED98914E9B7FF1 c:\\test_app.pdb\nFUNC 0 4280 40 test_app!crash_here\n"
+let demo_sym : String = "MODULE windows x86 5A9832E5287241C1838ED98914E9B7FF1 c:\\test_app.pdb\nFUNC 4280 40 0 test_app!crash_here\n"
 
 ///|
 /// Offset within a module: None when not inside any module; in that case "no offset" and "offset 0" are two different things.

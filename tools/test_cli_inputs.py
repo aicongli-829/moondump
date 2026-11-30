@@ -10,6 +10,23 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class CliInputTest(unittest.TestCase):
+    def test_extreme_stream_and_header_fields_never_crash(self):
+        original = (ROOT / "testdata/test.dmp").read_bytes()
+        directory = struct.unpack_from("<I", original, 12)[0]
+        count = struct.unpack_from("<I", original, 8)[0]
+        offsets = [8, 12]
+        for index in range(count):
+            offsets.extend([directory + index * 12 + 4, directory + index * 12 + 8])
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "mutated.dmp"
+            for offset in offsets:
+                for value in (0x80000000, 0xFFFFFFFF):
+                    with self.subTest(offset=offset, value=value):
+                        data = bytearray(original)
+                        struct.pack_into("<I", data, offset, value)
+                        path.write_bytes(data)
+                        self.run_json(str(path))
+
     def run_json(self, *args):
         run = subprocess.run(
             ["moon", "run", "cmd/main", "--target", "native", "--", *args, "--json"],

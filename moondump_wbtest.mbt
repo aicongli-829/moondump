@@ -318,6 +318,13 @@ fn single_module_dump(pdb : String, name : String) -> Dump raise ParseError {
 }
 
 ///|
+test "time-zone bias minimum Int32 does not overflow when taking magnitude" {
+  assert_eq(time_zone_offset_text(-2147483648), "+35791394:08")
+  assert_eq(time_zone_offset_text(2147483647), "-35791394:07")
+  assert_eq(time_zone_offset_text(-480), "+08:00")
+}
+
+///|
 /// Assembles a module table from the given records; passing `declared_size` as
 /// Some is used to make malformed dumps where the declared length does not match.
 fn module_table_dump(

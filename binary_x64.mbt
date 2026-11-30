@@ -169,7 +169,8 @@ pub fn binary_x64_image(data : Bytes) -> BinaryX64Image? {
       }
       if length >= 24U &&
         raw >= 0 &&
-        raw <= data.length() - length.reinterpret_as_int() &&
+        raw.to_uint64() <= data.length().to_uint64() &&
+        length.to_uint64() <= data.length().to_uint64() - raw.to_uint64() &&
         pe_at(data, raw, [0x52, 0x53, 0x44, 0x53]) {
         let order = [3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15]
         let out = StringBuilder()
@@ -368,11 +369,17 @@ fn binary_epilog(
         i = i + 7
         raw
       }
-      if disp < 0 && base < (-disp).to_uint64() {
+      let delta = disp.to_int64()
+      let magnitude = if delta < 0L {
+        (0L - delta).reinterpret_as_uint64()
+      } else {
+        delta.reinterpret_as_uint64()
+      }
+      if delta < 0L && base < magnitude {
         return Some(UnwindApply::Failed("epilog RSP underflow"))
       }
-      rsp = if disp < 0 {
-        base - (-disp).to_uint64()
+      rsp = if delta < 0L {
+        base - magnitude
       } else {
         add_saturating(base, disp.to_uint64())
       }
@@ -508,6 +515,12 @@ fn binary_step(
       let flags = header / 8
       if header % 8 != 1 || flags > 7 || (flags >= 4 && flags % 4 != 0) {
         return UnwindApply::Failed("unsupported UNWIND_INFO version or flags")
+      }
+      let span = 4UL +
+        ((count + 1) / 2 * 4).to_uint64() +
+        (if flags >= 4 { 12UL } else { 0UL })
+      if unwind_rva.to_uint64() + span > 0x100000000UL {
+        return UnwindApply::Failed("UNWIND_INFO RVA overflow")
       }
       let code_at = match
         pe_file_offset(

@@ -380,6 +380,36 @@ test "MemoryMap: overlapping ranges pick the most specific region" {
 }
 
 ///|
+test "MemoryMap: expired inner region cannot hide a covering outer region" {
+  let dump = memory_list_dump(memory_content(), [
+    memory_descriptor(0x1000UL, 32U, 44U),
+    memory_descriptor(0x1010UL, 8U, 52U),
+  ])
+  match dump.memory_map(dump.stream_directory()) {
+    None => fail("missing map")
+    Some(m) => {
+      assert_eq(dump.read_uint64_at(m, 0x1018UL), Some(4UL))
+      assert_eq(m.region_at(0x1020UL), None)
+    }
+  }
+}
+
+///|
+test "MemoryMap: wrapped virtual range is rejected before pointer reads" {
+  let dump = memory_list_dump(memory_content(), [
+    memory_descriptor(0xfffffffffffffff8UL, 16U, 44U),
+  ])
+  match dump.memory_map(dump.stream_directory()) {
+    None => fail("missing map")
+    Some(m) => {
+      assert_eq(m.region_count(), 0)
+      assert_eq(m.dropped, 1U)
+      assert_eq(dump.read_uint64_at(m, 0xfffffffffffffffcUL), None)
+    }
+  }
+}
+
+///|
 /// When both memory streams exist, all of them are merged (Windows may provide both MemoryList and Memory64List).
 test "MemoryMap: streams 5 and 9 merged" {
   let merged = two_stream_dump(

@@ -57,7 +57,8 @@ pub extend SymFunction with Debug::{to_repr}
 pub extend SymFunction with Eq::{equal, not_equal}
 
 ///|
-/// A `PUBLIC` record: only a name and a size, no line numbers.
+/// A `PUBLIC` record, no line numbers. The historical `size` field stores
+/// Breakpad parameter_size; PUBLIC has no function extent.
 #derive(Eq, Debug)
 pub(all) struct SymPublic {
   address : UInt64
@@ -423,7 +424,8 @@ pub fn parse_symbol_file(text : String) -> SymbolFile {
         match parse_dec64(tokens[1]) {
           None => b.bad_records = b.bad_records + 1L
           Some(n) =>
-            if n < 0L {
+            // files is a dense array: bound before narrowing or allocating.
+            if n < 0L || n >= 1048576L {
               b.bad_records = b.bad_records + 1L
             } else {
               let want = n.to_int()
@@ -437,12 +439,15 @@ pub fn parse_symbol_file(text : String) -> SymbolFile {
         b.bad_records = b.bad_records + 1L
       }
     } else if head == "FUNC" {
-      // FUNC <N> <ADDR> <SIZE> <NAME>
-      if tokens.length() >= 5 {
-        let addr = parse_hex64(tokens[2])
-        let size = parse_hex64(tokens[3])
-        match (addr, size) {
-          (Some(a), Some(sz)) => {
+      // Breakpad docs/symbol_files.md, FUNC: [m] address size parameter_size name.
+      let first = if tokens.length() > 1 && tokens[1] == "m" { 2 } else { 1 }
+      current = -1
+      if tokens.length() >= first + 4 {
+        let addr = parse_hex64(tokens[first])
+        let size = parse_hex64(tokens[first + 1])
+        let parameter_size = parse_hex64(tokens[first + 2])
+        match (addr, size, parameter_size) {
+          (Some(a), Some(sz), Some(_)) => {
             if b.functions.length() > 0 {
               let last = b.functions[b.functions.length() - 1]
               if a <= last.address {
@@ -452,7 +457,7 @@ pub fn parse_symbol_file(text : String) -> SymbolFile {
             b.functions.push({
               address: a,
               size: sz,
-              name: rest_of(line, 4),
+              name: rest_of(line, first + 3),
               lines: [],
             })
             b.total_function_size = add_u64(b.total_function_size, sz)
@@ -466,13 +471,18 @@ pub fn parse_symbol_file(text : String) -> SymbolFile {
     } else if head == "LINE" {
       attach_line(b, current, tokens, 1)
     } else if head == "PUBLIC" {
-      // PUBLIC <N> <ADDR> <SIZE> <NAME>
-      if tokens.length() >= 5 {
-        let addr = parse_hex64(tokens[2])
-        let size = parse_hex64(tokens[3])
+      // Breakpad docs/symbol_files.md, PUBLIC: [m] address parameter_size name.
+      let first = if tokens.length() > 1 && tokens[1] == "m" { 2 } else { 1 }
+      if tokens.length() >= first + 3 {
+        let addr = parse_hex64(tokens[first])
+        let size = parse_hex64(tokens[first + 1])
         match (addr, size) {
           (Some(a), Some(sz)) =>
-            b.publics.push({ address: a, size: sz, name: rest_of(line, 4), })
+            b.publics.push({
+              address: a,
+              size: sz,
+              name: rest_of(line, first + 2),
+            })
           _ => b.bad_records = b.bad_records + 1L
         }
       } else {
@@ -993,7 +1003,7 @@ pub fn symbol_file_public_at(sf : SymbolFile, address : UInt64) -> SymPublic? {
 /// An out-of-range file index in a `LINE` yields the empty string, no error —
 /// the norm for bad symbol files.
 pub fn symbol_file_file(sf : SymbolFile, index : Int64) -> String {
-  if index < 0L {
+  if index < 0L || index >= sf.files.length().to_int64() {
     ""
   } else {
     let i = index.to_int()

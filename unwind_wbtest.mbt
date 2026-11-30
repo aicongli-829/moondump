@@ -27,10 +27,10 @@ test "amd64 STACK CFI recovers optimized callers without a frame-pointer chain" 
     "MODULE windows amd64 " +
     sk_id_a +
     " ntdll.pdb\n" +
-    "FUNC 0 1000 100 inner\n" +
+    "FUNC 1000 100 0 inner\n" +
     "STACK CFI INIT 1000 100 .cfa: $rsp 32 + .ra: .cfa 8 + ^ $rbp: .cfa 24 + ^\n" +
     "STACK CFI 1010 .cfa: $rsp 32 +\n" +
-    "FUNC 1 1100 100 outer\n" +
+    "FUNC 1100 100 0 outer\n" +
     "STACK CFI INIT 1100 100 .cfa: $rsp 32 + .ra: .cfa 8 + ^ $rbp: .cfa 24 + ^\n",
   )
   let parsed = match store.loaded[0] {
@@ -74,7 +74,7 @@ test "x86 STACK CFI uses the CONTEXT pointer width and esp/ebp spellings" {
     "MODULE windows x86 " +
     sk_id_a +
     " ntdll.pdb\n" +
-    "FUNC 0 1000 100 inner\n" +
+    "FUNC 1000 100 0 inner\n" +
     "STACK CFI INIT 1000 100 .cfa: $esp 16 + .ra: .cfa 4 + ^ $ebp: .cfa 12 + ^\n",
   )
   let parsed = match store.loaded[0] {
@@ -127,7 +127,7 @@ test "unsupported CFI stops precisely and never relabels the failed step as scan
     "MODULE windows amd64 " +
     sk_id_a +
     " ntdll.pdb\n" +
-    "FUNC 0 1000 100 inner\n" +
+    "FUNC 1000 100 0 inner\n" +
     "STACK CFI INIT 1000 100 .cfa: $rsp expression + .ra: .cfa 8 + ^\n",
   )
   let w = synth_walk(d, opts=no_scan_options(), store=Some(store))
@@ -728,7 +728,7 @@ test "failed deterministic rules suppress fallback but missing rules permit it" 
   let missing = unwind_store(
     "MODULE windows amd64 " +
     sk_id_a +
-    " ntdll.pdb\nPUBLIC 0 1500 0 ntdll!Export\n",
+    " ntdll.pdb\nPUBLIC 1500 0 ntdll!Export\n",
   )
   let continued = synth_walk(d, store=Some(missing))
   assert_eq(continued.cfi_frames, 0)

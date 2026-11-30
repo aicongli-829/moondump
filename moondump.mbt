@@ -1572,8 +1572,9 @@ pub extend TimeZoneInformation with Eq::{equal, not_equal}
 /// (Beijing writes -480, US Eastern writes 300), so flip the sign first.
 pub fn time_zone_offset_text(bias : Int32) -> String {
   let sign = if bias <= 0 { "+" } else { "-" }
-  let abs = if bias < 0 { 0 - bias } else { bias }
-  sign + pad_two(abs / 60) + ":" + pad_two(abs % 60)
+  let wide = bias.to_int64()
+  let abs = if wide < 0L { 0L - wide } else { wide }
+  sign + pad_two((abs / 60L).to_int()) + ":" + pad_two((abs % 60L).to_int())
 }
 
 ///|
@@ -3131,13 +3132,13 @@ pub extend MemoryRegion with Eq::{equal, not_equal}
 ///|
 /// Right boundary (exclusive).
 pub fn MemoryRegion::end_address(self : MemoryRegion) -> UInt64 {
-  self.start_address + self.size
+  add_saturating(self.start_address, self.size)
 }
 
 ///|
 /// Whether the address falls within the readable range.
 pub fn MemoryRegion::contains(self : MemoryRegion, address : UInt64) -> Bool {
-  address >= self.start_address && address < self.end_address()
+  self.covers(address, 1UL)
 }
 
 ///|
@@ -3149,6 +3150,7 @@ pub fn MemoryRegion::covers(
   address : UInt64,
   len : UInt64,
 ) -> Bool {
+  self.size <= uint64_max - self.start_address &&
   address >= self.start_address &&
   len <= self.size &&
   address - self.start_address <= self.size - len
@@ -3415,7 +3417,9 @@ fn clip_regions(
   let out : Array[MemoryRegion] = []
   let mut dropped : UInt32 = 0U
   for r in regions {
-    if r.declared_size == 0UL || r.file_rva >= file_size {
+    if r.declared_size == 0UL ||
+      r.file_rva >= file_size ||
+      r.declared_size > uint64_max - r.start_address {
       dropped = dropped + 1U
     } else {
       let room = file_size - r.file_rva
@@ -3475,9 +3479,8 @@ pub fn Dump::memory_map(
 ///|
 /// Find the memory segment fully covering `[address, address+len)`.
 ///
-/// Binary-search for "the last start_address <= address", then walk backward;
-/// the backward walk carries a `max_end` pruning: if all earlier segments'
-/// right boundaries are <= address, nothing further can match, so stop.
+/// Binary-search for "the last start_address <= address", then walk backward.
+/// Earlier regions can extend beyond later ones: start order cannot bound ends.
 /// Normal dumps have non-overlapping ranges and hit on the first check; on
 /// overlap take the segment with the **largest start address** (the most
 /// specific one).
@@ -3493,7 +3496,7 @@ pub fn MemoryMap::region_for(
   let mut lo = 0
   let mut hi = n
   while lo < hi {
-    let mid = (lo + hi) / 2
+    let mid = lo + (hi - lo) / 2
     if self.regions[mid].start_address <= address {
       lo = mid + 1
     } else {
@@ -3501,21 +3504,13 @@ pub fn MemoryMap::region_for(
     }
   }
   let mut i = lo - 1
-  let mut max_end = 0UL
   let mut found : MemoryRegion? = None
   while i >= 0 && found is None {
     let r = self.regions[i]
     if r.covers(address, len) {
       found = Some(r)
     }
-    if r.end_address() > max_end {
-      max_end = r.end_address()
-    }
-    if max_end <= address {
-      i = -1
-    } else {
-      i = i - 1
-    }
+    i = i - 1
   }
   found
 }

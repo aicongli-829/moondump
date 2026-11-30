@@ -228,7 +228,7 @@ test "JSON: top-level fields and order" {
     // symbol_store likewise: null when no symbol store was given, not an empty object.
     ftext(parsed, ["symbol_store"]),
   ]
-  assert_eq(got, [head_keys, "moondump", "0.1.0", "64", "4096", "-", "-"])
+  assert_eq(got, [head_keys, "moondump", "0.1.1", "64", "4096", "-", "-"])
   assert_true(doc == parsed)
   let shape : Array[String] = [
     ftext(parsed, ["file", "signature"]),
@@ -336,7 +336,7 @@ test "JSON: CLI flags recorded and symbolization" {
   let dump = @corpus.open_fixture("test.dmp")
   let store = @lib.symbol_store_new()
   let sym = "MODULE windows x86 5A9832E5287241C1838ED98914E9B7FF1 c:\\test_app.pdb\n" +
-    "FUNC 0 4280 40 test_app!crash_here\n"
+    "FUNC 4280 40 0 test_app!crash_here\n"
   assert_true(@lib.symbol_store_add(store, "inline:test_app.sym", sym))
   let full : @lib.JsonOptions = {
     path: Some("testdata/test.dmp"),

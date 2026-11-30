@@ -9,6 +9,8 @@ import unittest
 
 from test_x64_stack import BASE, dump_fixture
 from test_x64_unwind import image_fixture
+from test_pdb_to_sym import pdb_fixture
+from pdb_to_sym import main as convert_pdb
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -50,6 +52,51 @@ def run_cli(dump: bytes, image: bytes, *, as_json: bool = False) -> str:
 
 
 class NativeX64CliTest(unittest.TestCase):
+    def test_epilog_minimum_signed_displacement_does_not_overflow(self):
+        image = bytearray(image_fixture())
+        image[0x250:0x258] = b"\x48\x8d\xa5\x00\x00\x00\x80\xc3"
+        dump = bytearray(dump_fixture())
+        struct.pack_into("<Q", dump, 220 + 248, BASE + 0x1050)
+        struct.pack_into("<Q", dump, 220 + 160, 0x80001028)
+        struct.pack_into("<Q", dump, 220 + 1232 + 0x28, BASE + 0x1030)
+        report = json.loads(run_cli(bytes(dump), bytes(image), as_json=True))
+        frame = report["stacks"]["items"]["items"][0]["frames"][1]
+        self.assertEqual(frame["kind"], "unwind-info")
+        self.assertEqual(frame["ip"], "0x7ff000001030")
+        self.assertEqual(frame["stack_slot"], "0x1028")
+
+    def test_converted_pdb_public_is_resolved_by_moonbit_cli(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            image = root / "foo.dll"
+            pdb = root / "foo.pdb"
+            symbols = root / "symbols" / "foo.sym"
+            dump = root / "crash.dmp"
+            image.write_bytes(image_fixture())
+            pdb.write_bytes(pdb_fixture())
+            dump.write_bytes(complete_dump(dump_fixture()))
+            self.assertEqual(convert_pdb([
+                "--image", str(image), "--pdb", str(pdb), "--output", str(symbols)
+            ]), 0)
+            run = subprocess.run([
+                "moon", "run", "cmd/main", "--target", "native", "--", str(dump),
+                "--symbols", str(symbols.parent), "--json", "--no-scan",
+            ], cwd=ROOT, capture_output=True, text=True, encoding="utf-8",
+                check=True, timeout=60)
+            report = json.loads(run.stdout)
+            frame = report["stacks"]["items"]["items"][0]["frames"][0]
+            self.assertEqual(frame["symbol"]["name"], "hello")
+            self.assertEqual(frame["symbol"]["kind"], "public")
+
+    def test_oversized_codeview_record_cannot_authorize_binary_unwind(self):
+        image = bytearray(image_fixture())
+        struct.pack_into("<I", image, 0x310, 0xFFFFFFF8)
+        dump = bytearray(dump_fixture())
+        struct.pack_into("<Q", dump, 220 + 1232 + 0x28, BASE + 0x1050)
+        report = json.loads(run_cli(bytes(dump), bytes(image), as_json=True))
+        frames = report["stacks"]["items"]["items"][0]["frames"]
+        self.assertFalse(any(f["kind"] == "unwind-info" for f in frames[1:]))
+
     def test_unsupported_version_and_chain_cycle_cannot_emit_caller(self):
         for version in (2, 0x21):
             with self.subTest(version=version):

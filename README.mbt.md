@@ -426,7 +426,7 @@ Excerpt (`--json`, indented by 2):
 ```json
 {
   "schema": "moondump/v1",
-  "generator": { "name": "moondump", "version": "0.1.0", "note": "..." },
+  "generator": { "name": "moondump", "version": "0.1.1", "note": "..." },
   "file": {
     "path": "testdata/test.dmp", "size": "11317", "signature": "MDMP",
     "signature_raw": "0x504d444d", "format_version": 42899, "format_version_known": true,
@@ -514,8 +514,8 @@ cost the JSON output an entire stack.
 ```bash
 moon info && moon fmt
 moon check --deny-warn
-moon test                  # wasm, 134 tests
-moon test --target native  # native, 134 tests
+moon test                  # wasm
+moon test --target native  # native
 python -m unittest discover -s tools -p 'test_*.py'  # 32 Python and native-CLI integration tests
 ```
 
@@ -580,6 +580,10 @@ user-name paths, **never enter the repository**, and are used for local cross-ch
 CI (`.github/workflows/ci.yml`) checks, builds, tests and runs the example on wasm,
 wasm-gc, js and native. The native job also runs Python/CLI integration tests and
 the independent raw stack-slot check. See `THIRD_PARTY_NOTICES.md` for upstream notices.
+
+FILE record indices are limited to 0..1048575 because the public file-name table
+is a dense array. Larger indices are counted as bad records; lookup checks the
+original 64-bit index before converting it to an array index.
 
 ## Acknowledgement
 
