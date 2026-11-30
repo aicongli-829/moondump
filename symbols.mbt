@@ -246,23 +246,10 @@ pub fn symbol_store_find(
   debug_id : String,
   name : String,
 ) -> SymbolFile? {
-  let want_id = normalize_debug_id(debug_id)
-  let want_name = lower_ascii(name)
-  let mut found : SymbolFile? = None
-  for (_, sf) in store.loaded {
-    if found is None {
-      if want_id.length() > 0 && normalize_debug_id(sf.debug_id) == want_id {
-        found = Some(sf)
-      } else if want_name.length() > 0 &&
-        (
-          lower_ascii(sf.name) == want_name ||
-          lower_ascii(basename_of(sf.name)) == want_name
-        ) {
-        found = Some(sf)
-      }
-    }
+  match symbol_store_find_with_source(store, debug_id, name) {
+    Some((_, sf)) => Some(sf)
+    None => None
   }
-  found
 }
 
 ///|
@@ -276,7 +263,8 @@ pub fn symbol_store_match_count(
 ) -> Int32 {
   let want_id = normalize_debug_id(debug_id)
   let want_name = lower_ascii(name)
-  let mut n : Int32 = 0
+  let mut by_id_count : Int32 = 0
+  let mut by_name_count : Int32 = 0
   for (_, sf) in store.loaded {
     let by_id = want_id.length() > 0 &&
       normalize_debug_id(sf.debug_id) == want_id
@@ -285,11 +273,18 @@ pub fn symbol_store_match_count(
         lower_ascii(sf.name) == want_name ||
         lower_ascii(basename_of(sf.name)) == want_name
       )
-    if by_id || by_name {
-      n = n + 1
+    if by_id {
+      by_id_count = by_id_count + 1
+    }
+    if by_name {
+      by_name_count = by_name_count + 1
     }
   }
-  n
+  if by_id_count > 0 {
+    by_id_count
+  } else {
+    by_name_count
+  }
 }
 
 ///|
@@ -1050,20 +1045,27 @@ pub fn symbol_store_find_with_source(
   let want_id = normalize_debug_id(debug_id)
   let want_name = lower_ascii(name)
   let mut found : (String, SymbolFile)? = None
+  let mut fallback : (String, SymbolFile)? = None
   for (source, sf) in store.loaded {
-    if found is None {
-      if want_id.length() > 0 && normalize_debug_id(sf.debug_id) == want_id {
-        found = Some((source, sf))
-      } else if want_name.length() > 0 &&
-        (
-          lower_ascii(sf.name) == want_name ||
-          lower_ascii(basename_of(sf.name)) == want_name
-        ) {
-        found = Some((source, sf))
-      }
+    if found is None &&
+      want_id.length() > 0 &&
+      normalize_debug_id(sf.debug_id) == want_id {
+      found = Some((source, sf))
+    }
+    if fallback is None &&
+      want_name.length() > 0 &&
+      (
+        lower_ascii(sf.name) == want_name ||
+        lower_ascii(basename_of(sf.name)) == want_name
+      ) {
+      fallback = Some((source, sf))
     }
   }
-  found
+  if found is Some(_) {
+    found
+  } else {
+    fallback
+  }
 }
 
 ///|

@@ -228,7 +228,7 @@ test "JSON: top-level fields and order" {
     // symbol_store likewise: null when no symbol store was given, not an empty object.
     ftext(parsed, ["symbol_store"]),
   ]
-  assert_eq(got, [head_keys, "moondump", "0.1.1", "64", "4096", "-", "-"])
+  assert_eq(got, [head_keys, "moondump", "0.1.2", "64", "4096", "-", "-"])
   assert_true(doc == parsed)
   let shape : Array[String] = [
     ftext(parsed, ["file", "signature"]),

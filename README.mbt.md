@@ -426,7 +426,7 @@ Excerpt (`--json`, indented by 2):
 ```json
 {
   "schema": "moondump/v1",
-  "generator": { "name": "moondump", "version": "0.1.1", "note": "..." },
+  "generator": { "name": "moondump", "version": "0.1.2", "note": "..." },
   "file": {
     "path": "testdata/test.dmp", "size": "11317", "signature": "MDMP",
     "signature_raw": "0x504d444d", "format_version": 42899, "format_version_known": true,

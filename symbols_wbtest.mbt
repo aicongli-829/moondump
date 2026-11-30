@@ -27,6 +27,37 @@ fn sym_sample() -> String {
 }
 
 ///|
+test "exact debug ID takes precedence over earlier same-name candidates" {
+  let exact_id = "222222222222222222222222222222221"
+  let wrong = "MODULE windows x86_64 111111111111111111111111111111111 same.pdb\n"
+  let exact = "MODULE windows x86_64 " + exact_id + " same.pdb\n"
+  for reverse in [false, true] {
+    let store = symbol_store_new()
+    if reverse {
+      assert_true(symbol_store_add(store, "exact.sym", exact))
+      assert_true(symbol_store_add(store, "old.sym", wrong))
+    } else {
+      assert_true(symbol_store_add(store, "old.sym", wrong))
+      assert_true(symbol_store_add(store, "exact.sym", exact))
+    }
+    match symbol_store_find(store, exact_id, "same.pdb") {
+      Some(sf) => assert_eq(sf.debug_id, exact_id)
+      None => fail("missing exact ID")
+    }
+    match symbol_store_find_with_source(store, exact_id, "same.pdb") {
+      Some((source, _)) => assert_eq(source, "exact.sym")
+      None => fail("missing exact source")
+    }
+    assert_eq(symbol_store_match_count(store, exact_id, "same.pdb"), 1)
+    // If the ID is missing, name fallback and its ambiguity count remain.
+    assert_eq(
+      symbol_store_match_count(store, "FFFFFFFFFFFFFFFF", "same.pdb"),
+      2,
+    )
+  }
+}
+
+///|
 test "Breakpad documented FUNC/PUBLIC layouts including optional m" {
   // docs/symbol_files.md: FUNC [m] address size parameter_size name;
   // PUBLIC [m] address parameter_size name. No numeric record index exists.

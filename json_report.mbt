@@ -894,7 +894,7 @@ pub fn Dump::report_json(self : Dump, opts : JsonOptions) -> Json {
 fn generator_json() -> Json {
   jobj([
     ("name", jstr("moondump")),
-    ("version", jstr("0.1.1")),
+    ("version", jstr("0.1.2")),
     (
       "note",
       jstr(

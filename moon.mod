@@ -3,7 +3,7 @@
 
 name = "aicongli-829/moondump"
 
-version = "0.1.1"
+version = "0.1.2"
 
 readme = "README.mbt.md"
 
