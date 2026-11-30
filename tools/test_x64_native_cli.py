@@ -43,12 +43,33 @@ def run_cli(dump: bytes, image: bytes, *, as_json: bool = False) -> str:
             argv.append("--json")
         run = subprocess.run(
             argv,
-            cwd=ROOT, text=True, capture_output=True, check=True,
+            cwd=ROOT, text=True, encoding="utf-8", capture_output=True,
+            check=True, timeout=60,
         )
         return run.stdout
 
 
 class NativeX64CliTest(unittest.TestCase):
+    def test_unsupported_version_and_chain_cycle_cannot_emit_caller(self):
+        for version in (2, 0x21):
+            with self.subTest(version=version):
+                image = bytearray(image_fixture())
+                image[0x360:0x364] = bytes([version, 0, 0, 0])
+                if version == 0x21:
+                    # CHAININFO refers to this same record; must terminate.
+                    struct.pack_into("<III", image, 0x364, 0x1020, 0x1080, 0x1160)
+                report = json.loads(run_cli(dump_fixture(), bytes(image), as_json=True))
+                frames = report["stacks"]["items"]["items"][0]["frames"]
+                self.assertFalse(any(f["kind"] == "unwind-info" for f in frames[1:]))
+
+    def test_missing_return_slot_cannot_emit_binary_caller(self):
+        dump = bytearray(dump_fixture())
+        # Rule needs slot 0x1028, outside the captured 8-byte stack.
+        struct.pack_into("<I", dump, 60 + 32, 8)
+        report = json.loads(run_cli(bytes(dump), image_fixture(), as_json=True))
+        frames = report["stacks"]["items"]["items"][0]["frames"]
+        self.assertFalse(any(f["kind"] == "unwind-info" for f in frames[1:]))
+
     def test_matching_pe_unwinds_without_scan_or_frame_pointer(self):
         dump = bytearray(dump_fixture())
         stack_rva = 220 + 1232

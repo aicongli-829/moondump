@@ -387,8 +387,14 @@ fn Dump::offset(self : Dump, rva : Rva, len : Int32) -> Int32 raise ParseError {
   }
   let off = rva.reinterpret_as_int64().to_int()
   let size = self.data.length()
-  if off + len > size {
-    raise ParseError::Truncated(rva, len.to_uint64(), size.to_uint64())
+  // Subtract only after checking off: off+len can overflow Int32, and a
+  // UINT32 string length can become negative when converted to Int32.
+  if len < 0 || off > size || len > size - off {
+    raise ParseError::Truncated(
+      rva,
+      len.reinterpret_as_uint().to_uint64(),
+      size.to_uint64(),
+    )
   }
   off
 }
@@ -469,6 +475,11 @@ fn Dump::decode_utf16(
   start : Int32,
   byte_len : Int32,
 ) -> String raise ParseError {
+  // A trailing half WCHAR is malformed even when the following file byte
+  // exists. Never read that byte as part of this string.
+  if byte_len % 2 != 0 {
+    raise ParseError::InvalidUtf16(self.data[start + byte_len - 1].to_uint())
+  }
   let out = StringBuilder()
   let mut i : Int32 = 0
   while i < byte_len {

@@ -1,38 +1,62 @@
-# 最小可跑的检查：格式化、类型检查、wasm 测试。
-# native 后端（`moon test --target native`）在本机跑通过，但不放进 CI：
-# 这份文件在推送到远端之前没法验证，宁可少一步也不要留一条常红的检查。
 name: CI
 
 on:
   push:
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [wasm, wasm-gc, js, native]
     steps:
       - uses: actions/checkout@v5
-
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - name: Set up MoonBit
         run: |
           curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
           echo "$HOME/.moon/bin" >> $GITHUB_PATH
-
-      - name: Versions
-        run: moon version --all
-
-      # A fresh runner has no registry index; without this, dependency
-      # resolution fails with "module was not found in the registry"
-      # (reproduced locally from a cold cache). Retried once because
-      # download.mooncakes.io has been observed to time out transiently.
+      - name: Verify compiler requirement
+        run: |
+          moon version --all
+          python scripts/check_compiler.py
+      - name: Native dependencies
+        if: matrix.target == 'native'
+        run: sudo apt-get update && sudo apt-get install -y libssl-dev pkg-config
       - name: Update registry index
         run: moon update || moon update
-
       - name: Check formatting
         run: moon fmt --check
-
       - name: Type check
-        run: moon check --deny-warn
-
-      - name: Test (wasm)
-        run: moon test
+        run: moon check --deny-warn --target ${{ matrix.target }}
+      - name: Build
+        run: moon build --deny-warn --target ${{ matrix.target }}
+      - name: Test
+        run: moon test --target ${{ matrix.target }}
+      - name: Run library example
+        run: moon run examples --target ${{ matrix.target }} -- testdata/test.dmp
+      - name: Python and native CLI integration tests
+        if: matrix.target == 'native'
+        run: python -m unittest discover -s tools -p 'test_*.py' -v
+      - name: Independent raw stack check
+        if: matrix.target == 'native'
+        run: |
+          mkdir -p _scratch
+          node testdata/oracle/stack_oracle.js testdata/test.dmp > _scratch/golden.txt
+          moon run cmd/main --target native -- testdata/test.dmp > _scratch/cli.txt
+          node testdata/oracle/stack_crosscheck.js _scratch/golden.txt test.dmp _scratch/cli.txt
+      - name: Inspect publication contents
+        if: matrix.target == 'native'
+        run: moon package --list

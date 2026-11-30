@@ -168,7 +168,55 @@ test "lone surrogate rejected as invalid UTF-16" {
 }
 
 ///|
-/// Stream type names are aligned with the documentation to guard against mistyped constants.
+test "UTF-16 preserves astral boundaries, combining marks and embedded NUL" {
+  for
+    text in [
+      "", "\u{0}", "A\u{0}B", "中文💥🚀尾", "e\u{301}", "\u{10000}\u{10ffff}",
+      "👩‍💻🏳️‍🌈",
+    ] {
+    let dump = @moondump.open_dump(
+      build_dump([(@moondump.comment_stream_w, u16(text))]),
+    )
+    assert_eq(
+      read_stream_string(
+        dump,
+        dump.stream_directory(),
+        @moondump.comment_stream_w,
+      ),
+      text,
+    )
+  }
+}
+
+///|
+test "UTF-16 odd lengths and huge UINT32 lengths are rejected before reading" {
+  for body in [b"\x41", b"\x41\x00\x42", b"\x00\xdc", b"\x00\xd8"] {
+    let dump = @moondump.open_dump(
+      build_dump([(@moondump.comment_stream_w, body)]),
+    )
+    assert_eq(
+      read_stream_string(
+        dump,
+        dump.stream_directory(),
+        @moondump.comment_stream_w,
+      ),
+      "InvalidUtf16",
+    )
+  }
+  for size in [0x7fff_fffeU, 0x8000_0000U, 0xffff_fffeU] {
+    let b = Buffer()
+    b.write_bytesview(build_dump([]))
+    b.write_uint_le(size)
+    let dump = @moondump.open_dump(b.to_bytes())
+    try dump.read_string(32UL) catch {
+      err => assert_eq(@moondump.error_kind(err), "Truncated")
+    } noraise {
+      _ => fail("oversized length must fail")
+    }
+  }
+}
+
+///|
 test "stream type constant names" {
   assert_eq(
     @moondump.stream_type_name(@moondump.memory_list_stream),

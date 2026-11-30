@@ -1,0 +1,16 @@
+# Publication uses .moonignore instead of .gitignore.
+.git/
+.github/
+.githooks/
+.moon*/
+_build/
+target/
+_scratch/
+testdata/local/
+__pycache__/
+*.pyc
+*.dmp
+!testdata/*.dmp
+docs/proposal.md
+AGENTS.md
+_check.log

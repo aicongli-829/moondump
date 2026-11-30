@@ -16,6 +16,15 @@ over as a machine-readable JSON document (`schema: "moondump/v1"`).
   `postfix_evaluator-inl.h`, and `stackwalker_x86.cc`.
 - License: Apache-2.0. The MIT/BSD-3 statements for the test corpus are in `testdata/README.md`.
 
+## Installation
+
+Requires `moonc >= 1.0.0-rc1`. Install the [MoonBit toolchain](https://www.moonbitlang.com/download/),
+clone this repository, then run `moon update`, `moon check --deny-warn`, and `moon build`.
+The default wasm backend runs the examples below. Native builds also need a C compiler
+and OpenSSL development headers on Linux (Visual Studio C++ Build Tools on Windows).
+To use the library in another module, run `moon add aicongli-829/moondump` and import
+`"aicongli-829/moondump"` in that package's `moon.pkg`.
+
 ## Usage
 
 ```bash
@@ -568,8 +577,9 @@ python -m unittest discover -s tools -p 'test_*.py'  # 32 Python and native-CLI 
 user-name paths, **never enter the repository**, and are used for local cross-checking only;
 `.gitignore` blocks them via `*.dmp` + `testdata/local/` + `_scratch/`.
 
-CI (`.github/workflows/ci.yml`) runs only the three steps that can be verified locally:
-`moon fmt --check`, `moon check --deny-warn`, and `moon test` (wasm).
+CI (`.github/workflows/ci.yml`) checks, builds, tests and runs the example on wasm,
+wasm-gc, js and native. The native job also runs Python/CLI integration tests and
+the independent raw stack-slot check. See `THIRD_PARTY_NOTICES.md` for upstream notices.
 
 ## Acknowledgement
 

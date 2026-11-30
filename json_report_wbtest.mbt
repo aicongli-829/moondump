@@ -20,6 +20,22 @@ fn compact(j : Json) -> String {
 }
 
 ///|
+test "Unicode module path survives dump parsing and serialized JSON round trip" {
+  let path = "C:\\样本\\👩‍💻e\u{301}💥.dll"
+  let dump = single_module_dump("sample.pdb", path)
+  let report = dump.report_json(json_options_default())
+  let parsed = @json.parse(report.stringify())
+  let items = at_key(at_key(at_key(parsed, "modules"), "items"), "items")
+  match items {
+    Json::Array(values) => {
+      assert_eq(values.length(), 1)
+      assert_eq(at_key(values[0], "name"), Json::string(path))
+    }
+    _ => fail("module array is missing")
+  }
+}
+
+///|
 /// Fetches one field from an object. Uses iteration instead of `m[key]`: only one level is
 /// looked up here, which is enough.
 fn at_key(node : Json, key : String) -> Json {
